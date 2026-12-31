@@ -2,13 +2,19 @@
 
 给 Windows 做的本地 PDF 阅读器。读到一半去查别的章节，查完还能回到刚才那一行。
 
-[下载 2.3.6 安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.6/PDFShelf-Setup-2.3.6-win-x64.exe) · [发布页](https://github.com/lsd985211-sketch/PDFShelf/releases/tag/v2.3.6) · [使用说明](packaging/使用说明.txt)
+[下载 2.3.8 安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.8/PDFShelf-Setup-2.3.8-win-x64.exe) · [发布页](https://github.com/lsd985211-sketch/PDFShelf/releases/tag/v2.3.8) · [使用说明](packaging/使用说明.txt)
 
-支持 Windows 10 和 11 的 64 位系统。下载一个 exe 就够了。只有电脑缺少所需的 VC++ 运行库时，安装程序才会联网向微软下载，届时可能需要管理员确认。
+支持 Windows 10 和 11 的 64 位系统。安装器会检查 VC++ x64 运行库。缺失、过旧或加载失败时，可选择自动补齐。优先使用安装器旁经过校验的离线包，否则从微软下载，可能需要管理员确认。
+
+## 跨表格选择正文
+
+从表格上方拖到下方，已识别的表格会从文字摘录和高亮中一同跳过。可以在表内开始或结束选字。需要完整选区时，按住 Ctrl 再开始拖选。框选图片、全选本页和全文搜索仍可包含表格。
+
+识别依赖 PDF 的文字层、表格线和列对齐情况。复杂合并单元格或无边框表格可能漏识别。纯扫描页可用框选来摘取图片。
 
 ## 在书里查找
 
-按 Ctrl+F，输入几个记得的词，用空格隔开。比如搜“细胞膜 蛋白质”，两个词在同一句里出现就能找到，先后顺序无所谓。点命中总数可以展开列表，先看上下文，再决定跳到哪一页。
+按 Ctrl+F，用空格隔开多个词，默认搜索任一词。点命中总数展开列表，可以切换到“同一句”或“同一页”。比如搜“细胞膜 蛋白质”再选“同一句”，就能找出两个词同时出现的句子，先后顺序无所谓。
 
 查完点“返回原位”，接着读刚才那一段。如果想留在查到的地方，点“从这里读”。直接关窗口时，书架也会问你要记住哪个位置。
 
@@ -23,3 +29,5 @@
 ## 开发
 
 C++20 和 Win32，使用 MuPDF 和 PDFium。[构建和测试](BUILD.md) · [反馈问题](https://github.com/lsd985211-sketch/PDFShelf/issues) · [AGPL-3.0-or-later](LICENSE)
+
+完成测试构建后可运行 `python -B tests/record_safety.py`，检查书签写入冲突和同路径文件替换。运行库安装流程测试见 [runtime_check.py](tests/runtime_check.py)，只模拟安装和修复操作。

@@ -185,7 +185,7 @@ bool pdf_pick(const std::vector<PdfLine> &lines, double x, double y, bool strict
     return true;
 }
 PdfSelection pdf_select(const std::vector<std::span<const PdfLine>> &mono, std::pair<int, std::pair<int, int>> start,
-                        std::pair<int, std::pair<int, int>> end) {
+                        std::pair<int, std::pair<int, int>> end, bool skipTables) {
     auto A = std::make_tuple(start.first, start.second.first, start.second.second);
     auto B = std::make_tuple(end.first, end.second.first, end.second.second);
     int p, s, k, q, t, u;
@@ -196,9 +196,14 @@ PdfSelection pdf_select(const std::vector<std::span<const PdfLine>> &mono, std::
         if (i < 0 || i >= (int)mono.size()) continue;
         std::vector<std::array<double, 4>> page_boxes;
         const auto &lines = mono[i];
+        // Keep a table explicitly touched at either end, in either direction.
+        // The same decision controls both the quote and its highlight geometry.
+        const int firstTable = i==p && s>=0 && s<(int)lines.size() ? lines[s].table : 0;
+        const int lastTable = i==q && t>=0 && t<(int)lines.size() ? lines[t].table : 0;
         const int last=i==q?std::min(t,(int)lines.size()-1):(int)lines.size()-1;
         for (int j=i==p?std::max(0,s):0;j<=last;++j) {
             const auto &l = lines[j];
+            if (skipTables && l.table && l.table!=firstTable && l.table!=lastTable) continue;
             if (l.skip && !((i == p && j == s) || (i == q && j == t))) continue;
             int from = (i == p && j == s) ? k : 0;
             int to = (i == q && j == t) ? u : (int)l.chars.size() - 1;
@@ -294,7 +299,7 @@ struct PdfDoc::Impl {
         fz_try(ctx) {
             fz_stext_options opts{};
             fz_init_stext_options(ctx, &opts);
-            opts.flags = images ? FZ_STEXT_PRESERVE_IMAGES : 0;
+            opts.flags = images ? FZ_STEXT_PRESERVE_IMAGES | FZ_STEXT_COLLECT_VECTORS | FZ_STEXT_LAZY_VECTORS : 0;
             tp = fz_new_stext_page_from_page(ctx, pg, &opts);
         }
         fz_catch(ctx) { err = fz_caught(ctx); snprintf(msg, sizeof(msg), "%s", fz_caught_message(ctx)); }
@@ -389,6 +394,8 @@ static bool is_digit_str(const std::string &s) {
     for (char c : s) if (c < '0' || c > '9') return false;
     return true;
 }
+
+#include "table_selection.inc"
 
 static std::vector<PdfLine> build_lines(fz_context *ctx, fz_stext_page *tp, double pw, double ph, bool rotated) {
     struct RawChar { std::string ch; double x, y, r, b; };
@@ -561,6 +568,7 @@ static std::vector<PdfLine> build_lines(fz_context *ctx, fz_stext_page *tp, doub
         if (have_caption) { caption = l; }
         l.skip = margin || have_caption;
     }
+    table_selection::mark(result, tp, pw, ph);
     return result;
 }
 

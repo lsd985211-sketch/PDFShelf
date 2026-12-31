@@ -5,13 +5,14 @@
 [Setup]
 AppId={{40BC776B-38A7-4EB9-978A-476CE38C63E8}
 AppName=PDF 书架
-AppVersion=2.3.6
-VersionInfoVersion=2.3.6.0
+AppVersion=2.3.8
+VersionInfoVersion=2.3.8.0
 DefaultDirName={localappdata}\Programs\PDFShelf
 DefaultGroupName=PDF 书架
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=lowest
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
@@ -21,7 +22,7 @@ WizardStyle=modern
 SetupIconFile=..\assets\pdf-shelf.ico
 UninstallDisplayIcon={app}\{#Exe}
 OutputDir={#ReleaseRoot}\out
-OutputBaseFilename=PDFShelf-Setup-2.3.6-win-x64
+OutputBaseFilename=PDFShelf-Setup-2.3.8-win-x64
 ChangesAssociations=yes
 CloseApplications=no
 RestartApplications=no
@@ -96,6 +97,8 @@ begin
     Result := '仅支持更新已安装的 PDF 书架。';
     Exit;
   end;
+  Result := EnsureRuntime(NeedsRestart);
+  if Result <> '' then Exit;
   if AssociationsOnly then begin
     { Leave running windows intact when repairing the exact same installed release. }
     Result := '仅可为已安装的同一版本修复打开方式。';
@@ -104,8 +107,6 @@ begin
     if Exec(ExpandConstant('{app}\PdfShelf.exe'), '--verify-only', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then Result := '';
     Exit;
   end;
-  Result := EnsureRuntime(NeedsRestart);
-  if Result <> '' then Exit;
   if FileExists(ExpandConstant('{app}\PdfShelf.exe')) then begin
     ReleaseGuard;
     GuardName := Lowercase(ExpandConstant('{app}'));

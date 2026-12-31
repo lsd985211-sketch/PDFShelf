@@ -215,19 +215,35 @@ bool read_file(const fs::path &path, std::string &out) {
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); return false; }
-    if (sz.QuadPart < 0 || sz.QuadPart > (1LL << 31)) { CloseHandle(h); return false; }
-    out.resize((size_t)sz.QuadPart);
+    auto failed = [&](DWORD error) {
+        CloseHandle(h);
+        out.clear();
+        SetLastError(error);
+        return false;
+    };
+    if (!GetFileSizeEx(h, &sz)) return failed(ERROR_READ_FAULT);
+    if (sz.QuadPart < 0 || sz.QuadPart > (1LL << 31)) return failed(ERROR_FILE_TOO_LARGE);
+    try { out.resize((size_t)sz.QuadPart); }
+    catch (...) { CloseHandle(h); throw; }
     size_t off = 0;
     while (off < out.size()) {
         DWORD n = 0;
-        if (!ReadFile(h, &out[off], (DWORD)std::min<size_t>(out.size() - off, 1u << 24), &n, nullptr)) break;
-        if (!n) break;
+        if (!ReadFile(h, &out[off], (DWORD)std::min<size_t>(out.size() - off, 1u << 24), &n, nullptr) || !n)
+            return failed(ERROR_READ_FAULT);
         off += n;
     }
     CloseHandle(h);
-    out.resize(off);
     return true;
+}
+bool read_record(const fs::path &path, std::string &out) {
+    for (int attempt=0;;++attempt) {
+        if (read_file(path,out)) return true;
+        DWORD error=GetLastError();
+        if (error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND) return false;
+        if ((error!=ERROR_SHARING_VIOLATION && error!=ERROR_LOCK_VIOLATION) || attempt==2)
+            throw std::runtime_error("未能读取原有记录，已停止写入。请稍后重试。\n"+utf8(path.filename()));
+        sleep_ms(30);
+    }
 }
 std::string read_text(const fs::path &path) {
     std::string s;
@@ -346,6 +362,8 @@ Stamp file_stamp(const fs::path &path) {
     if (h == INVALID_HANDLE_VALUE) return {};
     BY_HANDLE_FILE_INFORMATION fi{};
     bool ok = GetFileInformationByHandle(h, &fi);
+    FILE_BASIC_INFO basic{};
+    bool hasChange = GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
     CloseHandle(h);
     if (!ok) return {};
     Stamp s;
@@ -354,6 +372,7 @@ Stamp file_stamp(const fs::path &path) {
     ULARGE_INTEGER mt; mt.LowPart = fi.ftLastWriteTime.dwLowDateTime; mt.HighPart = fi.ftLastWriteTime.dwHighDateTime;
     s.mtime_ns = (mt.QuadPart - 116444736000000000ULL) * 100ULL;
     s.dev = fi.dwVolumeSerialNumber;
+    if (hasChange) s.changed = basic.ChangeTime.QuadPart;
     return s;
 }
 std::string Stamp::text() const {

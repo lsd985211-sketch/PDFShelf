@@ -988,7 +988,6 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
             bool photosAny = false, hasArea = false;
             for (auto &v : items) { if (!v.photos.empty()) photosAny = true; if (v.kind == "area") hasArea = true; }
             bool crops = areaImages && hasArea;
-            expected = crops ? 0 : 0;
             if (crops) for (auto &v : items) if (v.kind == "area") expected += (int)v.parts.size();
             std::string plain = markdown_build(items, pdfTitle, labels);
             if (!crops && !photosAny) {
@@ -1003,7 +1002,7 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
                 std::string folderName;
                 for (int n = 1; n < 100; ++n) {
                     std::string nm = stem + "-批注图" + (n > 1 ? "-" + std::to_string(n) : "");
-                    if (!file_exists(dest.parent_path() / to_wide(nm))) { folderName = nm; break; }
+                    if (!fs::exists(dest.parent_path() / to_wide(nm))) { folderName = nm; break; }
                 }
                 if (folderName.empty()) {
                     if (photosAny) throw std::runtime_error("__EXISTS__");
@@ -1049,7 +1048,7 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
         if (cancelled && cancelled()) throw std::runtime_error("__CANCELLED__");
         if (unchanged && !unchanged()) { try { remove_file(tmp); } catch (...) {} throw std::runtime_error("__CONFLICT__"); }
         if (hasFigures && !staged.empty()) {
-            if (file_exists(figures)) { remove_file(tmp); std::error_code ec; fs::remove_all(staged, ec); throw std::runtime_error("__EXISTS__"); }
+            if (file_exists(figures) || dir_exists(figures)) { remove_file(tmp); std::error_code ec; fs::remove_all(staged, ec); throw std::runtime_error("__EXISTS__"); }
             if (!MoveFileW(staged.c_str(), figures.c_str())) {
                 remove_file(tmp);
                 std::error_code ec; fs::remove_all(staged, ec);

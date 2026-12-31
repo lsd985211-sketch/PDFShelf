@@ -57,7 +57,7 @@ void ReaderWindow::drawIcon(HDC dc, int kind, RECT r, COLORREF c) {
 // Measure and place with the same rectangles. Small windows wrap at a group
 // boundary so navigation, printed page, search and exit stay reachable.
 void ReaderWindow::computeBarLayout(HDC dc) {
-    const int pad = uipx(8), gap = uipx(3), row = uipx(46), top = barPinned ? uipx(8) : 0;
+    const int pad = uipx(8), gap = uipx(3), row = uipx(46), top = barAtEdge ? 0 : uipx(8);
     const bool history = !originValid && (!readingPath.past.empty() || !readingPath.future.empty());
     const bool printed = labelsReady && !labels.empty();
     int pages = 0;
@@ -117,7 +117,7 @@ void ReaderWindow::computeFindLayout(HDC dc) {
     const bool multi = hits.size() > 1;
     const bool decisions = originValid && (std::abs(origin.p-position()) >= .0008 || std::abs(origin.u-u) >= .001 || origin.z != z);
     std::wstring total = L"/ "+std::to_wstring(hits.size());
-    if (searchKey.size()>1 && hits.size()!=1 && !searching) total+=searchScope==SearchScope::Any ? L" · 任一" :
+    if (searchKey.size()>1 && !searching) total+=searchScope==SearchScope::Any ? L" · 任一" :
         searchScope==SearchScope::Page ? L" · 同页" : L" · 同句";
     if (searching) total += L" · "+std::to_wstring(scanned*100/std::max(1,count))+L"%";
     else if (hits.size() == 1) total += L" · 第 "+std::to_wstring(hits[0].first+1)+L" 页";
@@ -344,6 +344,9 @@ void ReaderWindow::bindReaderKeys(EditField &input) {
 void ReaderWindow::showBar(bool pinned) {
     cancelBarReveal(); cancelTimer(TM_TAP); cancelTimer(TM_HIDE_BAR);
     closeCards();
+    // Pinning a visible edge toolbar changes its lifetime, not its position.
+    // Moving the native page edits before the parent paints causes a split frame.
+    if (!barShown || !pinned || barMode != BarMode::Normal) barAtEdge = !pinned;
     barShown = true;
     barPinned = pinned;
     overBar = !pinned;
@@ -2037,6 +2040,7 @@ void ReaderWindow::mouseDown(int mx, int my, bool middle, WPARAM w) {
         selection.color=annotationColors.initial(cropMode,cropMode?"sky":"gold");
     SetCapture(hwnd);
     if (drag.mode==DragMode::Text) {
+        drag.includeTables = (w & MK_CONTROL) != 0;
         lastMx=mx; lastMy=my;
         later(TM_TEXT_HOLD,400,[this]() {
             if (drag.mode!=DragMode::Text || drag.moved || GetCapture()!=hwnd) return;
@@ -2195,7 +2199,7 @@ void ReaderWindow::mouseMove(int mx, int my) {
                     for (int n = p1; n <= p2; ++n) mono.push_back(layers[n].lines);
                     std::pair<int, std::pair<int, int>> a{drag.startPage - p1, {drag.startLine, drag.startChar}};
                     std::pair<int, std::pair<int, int>> b{p - p1, {el, ec}};
-                    PdfSelection ps = pdf_select(mono, a, b);
+                    PdfSelection ps = pdf_select(mono, a, b, !drag.includeTables);
                     // adjust page numbers because pdf_select uses base 0
                     for (auto &part : ps.parts) part.first += p1;
                     next = std::move(ps.parts);
@@ -2287,7 +2291,7 @@ void ReaderWindow::mouseUp(int mx, int my) {
     if (GetTickCount64() - drag.began <= 420) {
         later(TM_TAP, 240, [this]() {
             if (drag.mode == DragMode::None && !originValid && panel == PanelKind::None && cards.empty() && !selection.active && !cropMode && barMode == BarMode::Normal) {
-                barShown = true; barPinned = true; layoutInputs(); invalidate();
+                showBar(true);
             }
         });
     }

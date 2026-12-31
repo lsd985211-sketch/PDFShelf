@@ -74,9 +74,9 @@ private:
 Locations &locations();
 
 // Meta / identity
-std::optional<Meta> read_meta(const fs::path &path);
+std::optional<Meta> read_meta(const fs::path &path, bool allowLegacyDisplay = false);
 void remember_meta(const fs::path &path, const Stamp &stamp, const std::string &key, int count);
-std::optional<Meta> meta_for(const fs::path &path, bool strict);
+std::optional<Meta> meta_for(const fs::path &path, bool strict, bool allowLegacyDisplay = false);
 std::string hash_content(const fs::path &path);
 // Inspect a PDF for the shelf: validate, identify, generate/reuse cover. Throws with user message.
 BookIdentity inspect_pdf(const fs::path &path, bool strict, bool wantCover = true);

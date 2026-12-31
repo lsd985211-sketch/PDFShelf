@@ -43,7 +43,12 @@ python -B tests/open_mode.py
 python -B tests/search_cards.py
 python -B tests/search_follow.py
 python -B tests/color_memory.py
+python -B tests/table_selection.py
 ```
+
+## 安装器与离线运行库
+
+安装器以 x64 模式运行，检查系统 DLL 的版本及可加载性。交互安装会在补齐前征询用户，静默安装维持自动处理。离线环境可将 [Microsoft VC++ x64 14.52.37025](https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe) 命名为 VC_redist.x64.exe 放到安装包旁。安装器会按 [runtime.iss](packaging/runtime.iss) 中的 SHA-256 校验。若系统登记了更新版本但无法加载，请用 Windows 的已安装应用修复该版本后重试。
 
 ## 许可证和第三方组件
 
@@ -53,4 +58,4 @@ PDFShelf 的项目代码采用 [GNU AGPL 第 3 版或后续版本](LICENSE)（`A
 - [PDFium](https://pdfium.googlesource.com/pdfium/) 用于预览。构建使用 [pypdfium2 5.16.1](https://pypi.org/project/pypdfium2/5.16.1/) 内的 PDFium 8216 和随附许可声明。
 - SQLite 通过 Windows 自带的 `winsqlite3.dll` 调用。
 
-[本版应用源码](https://github.com/lsd985211-sketch/PDFShelf/tree/v2.3.6)和 [MuPDF 源码](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.6/mupdf-1.28.0-source.tar.gz)均可单独获取。MuPDF 源码包包含第三方库。使用归档中的源码时，先在解压目录执行 `git apply <补丁路径>` 应用[上游版本头文件变更](notices/mupdf-version.patch)，再按上游 Windows 构建流程生成 C++ 封装和 DLL。该变更将版本号从 1.28.0 更新为随 wheel 提供的 1.29.0。预编译文件的获取方式与哈希见 [prepare.py](build/prepare.py)。[PyMuPDF 打包脚本](https://github.com/pymupdf/PyMuPDF/tree/e9cdfc9e7fe3260efcc9d28713903f075ab05bce)与[第三方声明](notices/)可供核查。
+[2.3.6 基线源码](https://github.com/lsd985211-sketch/PDFShelf/tree/v2.3.6)和 [MuPDF 源码](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.6/mupdf-1.28.0-source.tar.gz)均可单独获取。MuPDF 源码包包含第三方库。使用归档中的源码时，先在解压目录执行 `git apply <补丁路径>` 应用[上游版本头文件变更](notices/mupdf-version.patch)，再按上游 Windows 构建流程生成 C++ 封装和 DLL。该变更将版本号从 1.28.0 更新为随 wheel 提供的 1.29.0。预编译文件的获取方式与哈希见 [prepare.py](build/prepare.py)。[PyMuPDF 打包脚本](https://github.com/pymupdf/PyMuPDF/tree/e9cdfc9e7fe3260efcc9d28713903f075ab05bce)与[第三方声明](notices/)可供核查。

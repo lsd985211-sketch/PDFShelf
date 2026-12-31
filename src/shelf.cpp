@@ -269,7 +269,7 @@ struct ShelfWindow {
     void regroup() {
         grouped.clear(); keyOfPath.clear(); pathsByKey.clear(); positions.clear(); recents.clear(); latest.clear();
         for (auto &path : books) {
-            auto meta = meta_for(path, false);
+            auto meta = meta_for(path, false, true);
             std::wstring key = meta ? to_wide(meta->key) : (L"path:" + lower_wide(path.native()));
             keyOfPath[path] = key;
             pathsByKey[key].push_back(path);

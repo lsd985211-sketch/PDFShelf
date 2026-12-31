@@ -237,7 +237,7 @@ Locations &locations() {
 }
 
 // ---------------- meta / identity ----------------
-std::optional<Meta> read_meta(const fs::path &path) {
+std::optional<Meta> read_meta(const fs::path &path, bool allowLegacyDisplay) {
     std::string raw;
     if (!read_file(meta_path(path), raw)) return std::nullopt;
     try {
@@ -246,23 +246,30 @@ std::optional<Meta> read_meta(const fs::path &path) {
         if (!parse_stamp(j.get("stamp"), st)) return std::nullopt;
         Stamp cur = file_stamp(path);
         if (!(cur == st)) return std::nullopt;
+        // A sync tool may preserve file length and LastWriteTime after edits.
+        // Legacy cache entries can still populate the shelf until first open.
+        if (j.has("volume") && j.has("change")) {
+            if (j.at("volume").integer()!=static_cast<long long>(cur.dev) ||
+                j.at("change").integer()!=cur.changed) return std::nullopt;
+        } else if (!allowLegacyDisplay) return std::nullopt;
         std::string key = j.at("key").str();
         const J *cj = j.get("count");
         if (!is_hex_lower(key, 64) || !cj || !cj->isInt() || cj->i <= 0) return std::nullopt;
-        Meta m; m.stamp = st; m.key = key; m.count = (int)cj->i;
+        Meta m; m.stamp = cur; m.key = key; m.count = (int)cj->i;
         return m;
     } catch (...) { return std::nullopt; }
 }
 void remember_meta(const fs::path &path, const Stamp &stamp, const std::string &key, int count) {
     try {
         J j = J::obj(); j["stamp"] = stamp_json(stamp); j["key"] = key; j["count"] = count;
+        j["volume"] = static_cast<long long>(stamp.dev); j["change"] = stamp.changed;
         atomic_write(meta_path(path), j.dump(-1));
     } catch (...) {}
     locations().remember(path, key, count, stamp);
 }
-std::optional<Meta> meta_for(const fs::path &path, bool strict) {
+std::optional<Meta> meta_for(const fs::path &path, bool strict, bool allowLegacyDisplay) {
     if (strict) return std::nullopt;
-    auto found = read_meta(path);
+    auto found = read_meta(path,allowLegacyDisplay);
     if (found) {
         auto rec = locations().get(path);
         if (!rec || rec->key != found->key || rec->count != found->count) {
@@ -366,7 +373,7 @@ std::vector<fs::path> load_books(std::string *startup_note) {
     if (startup_note) startup_note->clear();
     std::vector<fs::path> books;
     std::string raw;
-    if (!read_file(shelf_path(), raw)) return books;
+    if (!read_record(shelf_path(), raw)) return books;
     J data;
     bool parsed = true;
     try { data = J::parse(raw); } catch (...) { parsed = false; }
@@ -408,7 +415,7 @@ std::vector<fs::path> load_books(std::string *startup_note) {
 void save_books(const std::vector<fs::path> &books) {
     ensure_dir(profile_dir());
     std::string raw;
-    if (read_file(shelf_path(), raw)) {
+    if (read_record(shelf_path(), raw)) {
         J data;
         bool ok = true;
         try { data = J::parse(raw); } catch (...) { ok = false; }
@@ -731,7 +738,7 @@ bool store_progress(const std::string &key, int count, const fs::path &pdf, cons
     if (file_stamp(pdf) != atOpen) return false;
     FileLock lock(profile_dir() / to_wide("writer-" + key + ".lock"), 10, 30);
     fs::path p = position_path(key), b = fs::path(p).replace_extension(".bak");
-    std::string old; bool oldExists = read_file(p, old);
+    std::string old; bool oldExists = read_record(p, old);
     if (oldExists != expected_exists || (oldExists && old != expected)) return false;
     bool hasOldNavigation = false; J oldNavigation;
     if (oldExists) {
@@ -772,10 +779,9 @@ bool store_progress(const std::string &key, int count, const fs::path &pdf, cons
 }
 
 // ---------------- bookmarks ----------------
-std::vector<Bookmark> read_marks_file(const fs::path &file, int currentCount, const std::string &currentKey) {
+static std::vector<Bookmark> read_marks_record(const fs::path &file, int currentCount, const std::string &currentKey, std::string &raw) {
     std::vector<Bookmark> out;
-    std::string raw;
-    if (!read_file(file, raw)) return out;
+    if (!read_record(file, raw)) return out;
     J arr = J::parse(raw);
     if (!arr.isArr()) throw std::runtime_error("Invalid bookmarks");
     std::string fname = utf8(file.filename());
@@ -796,6 +802,10 @@ std::vector<Bookmark> read_marks_file(const fs::path &file, int currentCount, co
     }
     return out;
 }
+std::vector<Bookmark> read_marks_file(const fs::path &file, int currentCount, const std::string &currentKey) {
+    std::string raw;
+    return read_marks_record(file,currentCount,currentKey,raw);
+}
 std::vector<Bookmark> bookmarks_for(const std::string &key, int count) {
     try { return read_marks_file(marks_path(key), count, key); } catch (...) { return {}; }
 }
@@ -803,7 +813,8 @@ bool change_mark(MarkOp op, const std::string &markId, const std::string &name, 
                  const fs::path &pdf, const std::string &bookTitle, const std::string &key, int count, const Bookmark *expected) {
     FileLock lock(profile_dir() / to_wide("writer-" + key + ".lock"), 10, 30);
     fs::path file = marks_path(key);
-    std::vector<Bookmark> items = read_marks_file(file, count, key);
+    std::string raw;
+    std::vector<Bookmark> items = read_marks_record(file, count, key, raw);
     std::string nm = trim_text(name);
     if (op != MarkOp::Remove && nm.empty()) throw std::runtime_error("书签名称不能为空");
     if (pdf_utf32(nm).size() > 90) throw std::runtime_error("书签名称过长");
@@ -821,8 +832,7 @@ bool change_mark(MarkOp op, const std::string &markId, const std::string &name, 
         if (op == MarkOp::Remove) items.erase(it);
         else it->name = nm;
     }
-    std::string raw;
-    if (read_file(file, raw)) atomic_write(fs::path(file).replace_extension(".bak"), raw, true);
+    if (!raw.empty()) atomic_write(fs::path(file).replace_extension(".bak"), raw, true);
     J arr = J::arr();
     for (auto &m : items) {
         J o = J::obj();

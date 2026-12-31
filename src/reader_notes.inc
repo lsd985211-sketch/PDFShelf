@@ -866,6 +866,7 @@ void ReaderWindow::startExport(const std::string &ext) {
                 exporting = false;
                 if (ok) {
                     std::string msg = "已导出 " + std::to_string(res.written) + " 条批注到 " + utf8(destCopy.filename());
+                    if (res.skipped) msg += " · " + std::to_string(res.skipped) + " 张区域图未生成，已保留坐标";
                     exportMessage = msg;
                     say(u16(msg), 4200);
                 } else if (err == "__CANCELLED__") { exportMessage = "导出已取消"; say(L"导出已取消"); }

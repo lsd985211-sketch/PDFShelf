@@ -23,6 +23,7 @@ struct PdfLine {
     double x = 0, y = 0, r = 0, b = 0;
     double size = 0;
     bool skip = false; // caption / margin line
+    int table = 0; // nonzero page-local group, including its title
 };
 
 struct PdfImageBox { double a = 0, b = 0, x = 0, y = 0, sourcePixels = 0; };
@@ -84,7 +85,7 @@ struct PdfSelection {
     std::string quote;
 };
 PdfSelection pdf_select(const std::vector<std::span<const PdfLine>> &mono, std::pair<int, std::pair<int, int>> start,
-                        std::pair<int, std::pair<int, int>> end);
+                        std::pair<int, std::pair<int, int>> end, bool skipTables = false);
 std::string pdf_normal_char(const std::string &c); // NFKC lower no whitespace
 
 class PdfDoc {

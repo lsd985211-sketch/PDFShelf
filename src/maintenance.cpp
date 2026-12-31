@@ -15,7 +15,7 @@
 #include "pdf.h"
 
 namespace maintenance {
-const char *VERSION = "2.3.6";
+const char *VERSION = "2.3.8";
 
 static bool personal(const std::string &n) {
     static const std::regex re(

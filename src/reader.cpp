@@ -238,6 +238,7 @@ struct DragState {
     bool middle = false;
     ULONGLONG began = 0;
     bool textStart = false;
+    bool includeTables = false;
 };
 
 struct UndoEntry {
@@ -529,6 +530,7 @@ struct ReaderWindow {
     void repeatButton();
     void stopButton();
     bool barShown = false, barPinned = false, hotTop = false, overBar = false;
+    bool barAtEdge = false;
     bool edgeFast = false;
 #ifdef PDFSHELF_TEST
     // Private desktops cannot own the physical pointer. Supply only the

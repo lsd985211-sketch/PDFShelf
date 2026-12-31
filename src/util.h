@@ -37,6 +37,8 @@ bool verified_cache_write(const fs::path &path, const std::string &data);
 
 // Files
 bool read_file(const fs::path &path, std::string &out);
+// A writer must distinguish a missing record from an unreadable one.
+bool read_record(const fs::path &path, std::string &out);
 std::string read_text(const fs::path &path);
 void write_file(const fs::path &path, const std::string &data);
 void atomic_write(const fs::path &path, const std::string &data, bool do_fsync = false, bool retries = true);
@@ -54,6 +56,7 @@ std::string trim_text(const std::string &s);
 
 struct Stamp {
     uint64_t dev = 0, ino = 0, size = 0, mtime_ns = 0;
+    long long changed = 0; // filesystem change time, for metadata cache invalidation
     bool operator==(const Stamp &o) const {
         return ino == o.ino && size == o.size && mtime_ns == o.mtime_ns;
     }
