@@ -1,0 +1,17 @@
+/deps/
+/third_party/
+/build/release/
+/build/release-root/
+/build/test/
+__pycache__/
+*.pyc
+*.dll
+*.exe
+*.pdb
+*.log
+*.pdf
+*.sqlite*
+*.zip
+.env
+.vs/
+.vscode/

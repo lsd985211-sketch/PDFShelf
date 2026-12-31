@@ -1,0 +1,25 @@
+// PDF Shelf
+#pragma code_page(65001)
+1 ICON "assets/pdf-shelf.ico"
+1 VERSIONINFO
+FILEVERSION 2,3,6,0
+PRODUCTVERSION 2,3,6,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404B0"
+  BEGIN
+   VALUE "FileDescription", "PDF 书架"
+   VALUE "ProductName", "PDF 书架"
+   VALUE "FileVersion", "2.3.6.0"
+   VALUE "ProductVersion", "2.3.6"
+   VALUE "OriginalFilename", "PdfShelf.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x804, 1200
+ END
+END
