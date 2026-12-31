@@ -1,33 +1,25 @@
 # PDF 书架
 
-给 Windows 做的本地 PDF 阅读器。读到一半去查别的章节，查完还能回到刚才那一行。
+适用于 Windows 的 PDF 阅读器。每本书的阅读进度、书签和批注单独保存在本机，不改动原 PDF。
 
-[下载 2.3.8 安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.8/PDFShelf-Setup-2.3.8-win-x64.exe) · [发布页](https://github.com/lsd985211-sketch/PDFShelf/releases/tag/v2.3.8) · [使用说明](packaging/使用说明.txt)
+**[下载 2.3.8 安装包（Windows x64）](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.3.8/PDFShelf-Setup-2.3.8-win-x64.exe)** · [更新记录](https://github.com/lsd985211-sketch/PDFShelf/releases) · [使用指南](docs/usage.md) · [反馈问题](https://github.com/lsd985211-sketch/PDFShelf/issues)
 
-支持 Windows 10 和 11 的 64 位系统。安装器会检查 VC++ x64 运行库。缺失、过旧或加载失败时，可选择自动补齐。优先使用安装器旁经过校验的离线包，否则从微软下载，可能需要管理员确认。
+![在书中查找“月相”，左侧列出匹配的句子和页码，右侧标出原文位置](docs/reader.png)
 
-## 跨表格选择正文
+## 阅读与批注
 
-从表格上方拖到下方，已识别的表格会从文字摘录和高亮中一同跳过。可以在表内开始或结束选字。需要完整选区时，按住 Ctrl 再开始拖选。框选图片、全选本页和全文搜索仍可包含表格。
+- **查找原文**　按 `Ctrl+F` 搜索。多个词用空格隔开，可限定在同一句或同一页。查完点“返回原位”，回到搜索前的段落。
+- **摘录正文**　跨过表格拖选时，摘录和高亮会跳过识别出的表格。按住 `Ctrl` 再拖选可保留表格。
+- **整理笔记**　文字和插图都能加批注。可导出带批注的 PDF，或将笔记导出为 Markdown 和配图。
 
-识别依赖 PDF 的文字层、表格线和列对齐情况。复杂合并单元格或无边框表格可能漏识别。纯扫描页可用框选来摘取图片。
+## 安装与备份
 
-## 在书里查找
+支持 Windows 10 / 11 x64。如果缺少 VC++ 运行库，安装程序会提示补装。[离线安装说明](BUILD.md#安装器与离线运行库)
 
-按 Ctrl+F，用空格隔开多个词，默认搜索任一词。点命中总数展开列表，可以切换到“同一句”或“同一页”。比如搜“细胞膜 蛋白质”再选“同一句”，就能找出两个词同时出现的句子，先后顺序无所谓。
-
-查完点“返回原位”，接着读刚才那一段。如果想留在查到的地方，点“从这里读”。直接关窗口时，书架也会问你要记住哪个位置。
-
-## 书和笔记放在哪儿
-
-把 PDF 拖进书架即可。书架记住文件路径，原书留在原来的文件夹里。想在桌面上直接打开某本书，可以右键书名创建快捷方式。
-
-高亮、文字批注和框选的插图都能随书查看。要把笔记发给别人，可以导出一份带批注的 PDF，或者导出 Markdown 和配图。原文件不变。
-
-换电脑时，记得带上原书。管理菜单里的备份只包含阅读数据，包括进度、书签和批注。数据目录是 `%LOCALAPPDATA%\CellBookViewer`。
+将 PDF 拖入书架即可添加。书架只记录文件路径。换电脑时，除了[备份阅读数据](docs/usage.md#备份与迁移)，还需单独复制原书。
 
 ## 开发
 
-C++20 和 Win32，使用 MuPDF 和 PDFium。[构建和测试](BUILD.md) · [反馈问题](https://github.com/lsd985211-sketch/PDFShelf/issues) · [AGPL-3.0-or-later](LICENSE)
+PDF 书架使用 C++20 和 Win32 开发，采用 MuPDF 渲染页面、PDFium 生成预览。
 
-完成测试构建后可运行 `python -B tests/record_safety.py`，检查书签写入冲突和同路径文件替换。运行库安装流程测试见 [runtime_check.py](tests/runtime_check.py)，只模拟安装和修复操作。
+[构建与测试](BUILD.md) · [第三方组件](BUILD.md#许可证和第三方组件) · [AGPL-3.0-or-later](LICENSE)

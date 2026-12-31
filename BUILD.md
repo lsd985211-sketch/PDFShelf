@@ -44,11 +44,20 @@ python -B tests/search_cards.py
 python -B tests/search_follow.py
 python -B tests/color_memory.py
 python -B tests/table_selection.py
+python -B tests/toolbar_anchor.py
+python -B tests/reader_actions.py
+python -B tests/record_safety.py
 ```
 
 ## 安装器与离线运行库
 
 安装器以 x64 模式运行，检查系统 DLL 的版本及可加载性。交互安装会在补齐前征询用户，静默安装维持自动处理。离线环境可将 [Microsoft VC++ x64 14.52.37025](https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe) 命名为 VC_redist.x64.exe 放到安装包旁。安装器会按 [runtime.iss](packaging/runtime.iss) 中的 SHA-256 校验。若系统登记了更新版本但无法加载，请用 Windows 的已安装应用修复该版本后重试。
+
+[安装器回归测试](tests/runtime_check.py)需要 Inno Setup 7 和上述离线包。在 PowerShell 中设置 `PDFSHELF_ISCC` 后运行以下命令。测试模拟安装与修复流程，不会安装或修改系统运行库。
+
+```powershell
+python -B tests/runtime_check.py .\VC_redist.x64.exe
+```
 
 ## 许可证和第三方组件
 
