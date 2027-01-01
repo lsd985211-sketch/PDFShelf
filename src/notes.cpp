@@ -249,8 +249,13 @@ std::vector<Note> NoteStore::read_list() {
 }
 std::vector<PageNote> NoteStore::read_page(int page) {
     std::vector<PageNote> out;
-    if (!exists()) return out;
+    DWORD attributes=GetFileAttributesW(path.c_str());
+    if (attributes==INVALID_FILE_ATTRIBUTES) {
+        if (GetLastError()==ERROR_FILE_NOT_FOUND) return out;
+        throw std::runtime_error("批注库暂不可用");
+    }
     Db db(path, true, false);
+    db.busy_timeout(50);
     Stmt idq(db, "SELECT book FROM identity");
     if (!idq.step() || idq.text(0) != book) throw std::runtime_error("Conflict");
     const std::string media = table_exists(db,"photos") ? " OR EXISTS(SELECT 1 FROM photos f WHERE f.id=n.id)" : "";
@@ -980,6 +985,28 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
         if (file_exists(dest)) throw std::runtime_error("__EXISTS__");
         fs::path tmp = dest.parent_path() / to_wide("PDFShelf-" + random_hex(6) + ".tmp");
         fs::path staged, figures;
+        struct ExportFiles {
+            fs::path &tmp, &stage, &published;
+            std::vector<std::pair<fs::path,Stamp>> files;
+            bool moved=false, done=false;
+            ~ExportFiles() {
+                if (done) return;
+                std::error_code ec;
+                fs::remove(tmp,ec);
+                if (!moved) {
+                    if (!stage.empty()) fs::remove_all(stage,ec);
+                    return;
+                }
+                // A concurrent program may already have added its own files.
+                for (auto &[p,stamp] : files) {
+                    if (stamp_valid(stamp) && stamp.same_revision(file_stamp(p))) fs::remove(p,ec);
+                }
+                fs::remove(published,ec); // only succeeds for an empty folder
+            }
+        } owned{tmp,staged,figures};
+        HANDLE claim=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if (claim==INVALID_HANDLE_VALUE) { tmp.clear(); throw std::runtime_error("无法创建导出临时文件"); }
+        CloseHandle(claim);
         std::string content;
         bool hasFigures = false;
         int expected = 0;
@@ -1009,7 +1036,9 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
                     content = plain;
                 } else {
                     staged = dest.parent_path() / to_wide("PDFShelf-fig-" + random_hex(6));
-                    ensure_dir(staged);
+                    if (!CreateDirectoryW(staged.c_str(),nullptr)) {
+                        staged.clear(); throw std::runtime_error("无法创建配图目录");
+                    }
                     try {
                         std::map<std::string, std::string> names;
                         if (crops) area_figures(items, pdf, staged, names, cancelled);
@@ -1049,11 +1078,14 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
         if (unchanged && !unchanged()) { try { remove_file(tmp); } catch (...) {} throw std::runtime_error("__CONFLICT__"); }
         if (hasFigures && !staged.empty()) {
             if (file_exists(figures) || dir_exists(figures)) { remove_file(tmp); std::error_code ec; fs::remove_all(staged, ec); throw std::runtime_error("__EXISTS__"); }
+            for (auto &f:list_dir(staged))
+                owned.files.emplace_back(figures/f.filename(),file_stamp(f));
             if (!MoveFileW(staged.c_str(), figures.c_str())) {
                 remove_file(tmp);
                 std::error_code ec; fs::remove_all(staged, ec);
                 throw std::runtime_error("__EXISTS__");
             }
+            owned.moved=true;
             int generated = 0;
             for (auto &p : list_dir(figures)) {
                 std::string n = utf8(p.filename());
@@ -1072,9 +1104,10 @@ bool export_notes(const std::vector<Note> &items, const fs::path &pdf, const fs:
         if (file_exists(dest)) { remove_file(tmp); throw std::runtime_error("__EXISTS__"); }
         if (!MoveFileW(tmp.c_str(), dest.c_str())) {
             remove_file(tmp);
-            if (hasFigures && !figures.empty() && !file_exists(dest)) { std::error_code ec; fs::remove_all(figures, ec); }
+            if (!file_exists(dest)) throw std::runtime_error("无法完成导出，请检查磁盘空间和目标目录");
             throw std::runtime_error("__EXISTS__");
         }
+        owned.done=true;
         res.written = (int)items.size();
         return true;
     } catch (const std::exception &e) {

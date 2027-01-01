@@ -34,11 +34,15 @@ $exe = Resolve-Path .\build\release-root\dist\PdfShelf\PdfShelf.exe
 
 ## 界面回归测试
 
-在已登录的 Windows 桌面会话中执行。测试使用临时目录、自动生成的 PDF 和独立桌面，无需提供书籍。推荐在 Python 虚拟环境中安装测试依赖。
+在已登录的 Windows 桌面会话中执行。测试使用临时目录与自动生成的 PDF，无需提供书籍。除下述外壳通知测试外，界面测试使用独立桌面。推荐在 Python 虚拟环境中安装测试依赖。
 
 ```powershell
 python -m pip install PyMuPDF==1.28.0 pywin32 psutil Pillow
 pwsh -NoProfile -File build/build.ps1 -TestBuild
+python -B tests/recovery_search.py
+python -B tests/notes_recovery.py
+python -B tests/shortcut_notify.py
+python -B tests/shortcut_actions.py
 python -B tests/open_mode.py
 python -B tests/search_cards.py
 python -B tests/search_follow.py
@@ -48,6 +52,8 @@ python -B tests/toolbar_anchor.py
 python -B tests/reader_actions.py
 python -B tests/record_safety.py
 ```
+
+快捷方式测试只操作测试版的临时 `TestDesktop`。通知测试需要登录会话内的 Windows 外壳服务，使用同一桌面上的隐藏书架窗口接收事件。操作测试在独立桌面验证右键创建、重名保护、切书、重新打开与长中文文件名。
 
 ## 安装器与离线运行库
 

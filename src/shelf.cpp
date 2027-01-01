@@ -12,17 +12,21 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
 #include <cmath>
 #include <thread>
 #include <condition_variable>
-#include <shellapi.h>
 #include <cstdio>
 #include <set>
 
 static const UINT WM_APP_INFO = WM_APP + 1;
 static const UINT WM_APP_UPGRADE = WM_APP + 2;
+static const UINT WM_APP_LINKS = WM_APP + 3;
 static const UINT_PTR TM_OPEN = 9001, TM_STARTUP = 9002, TM_REFRESH = 9003;
-static const int ID_SEARCH = 101, ID_MAXIMIZED = 102;
+static const int ID_SEARCH = 101, ID_MAXIMIZED = 102, ID_SHORTCUT = 303;
 static constexpr wchar_t MAXIMIZED_LABEL[] = L"以最大化窗口打开";
 
 struct ShelfInfoResult {
@@ -40,76 +44,143 @@ static fs::path asset_file(const wchar_t *name) {
     return file_exists(b) ? b : a;
 }
 static std::wstring shortcut_reader_args(const fs::path &p) { return L"--pdf \"" + p.wstring() + L"\""; }
-static bool shortcut_matches(const fs::path &lnk, const std::wstring &expectArgs) {
-    std::wstring target, args, wd, icon; int idx = 0;
-    if (!read_shortcut(lnk, target, args, wd, icon, idx)) return false;
-    auto canon = [](const std::wstring &s) {
-        std::error_code ec; fs::path p = fs::weakly_canonical(to_path(s), ec);
-        if (ec) p = to_path(s);
-        return lower_wide(p.lexically_normal().native());
-    };
-    auto canonPath = [](const fs::path &p) {
-        std::error_code ec; fs::path c = fs::weakly_canonical(p, ec);
-        if (ec) c = p;
-        return lower_wide(c.lexically_normal().native());
-    };
-    if (canon(target) != canonPath(to_path(exe_path()))) return false;
-    if (trim_text(to_utf8(args)) == trim_text(to_utf8(expectArgs))) return true;
-    auto book = [](const std::wstring &args) -> fs::path {
-        int n = 0;
-        LPWSTR *a = CommandLineToArgvW((L"reader " + args).c_str(), &n);
-        fs::path path;
-        if (a && n == 3 && std::wstring(a[1]) == L"--pdf") path = a[2];
-        if (a) LocalFree(a);
-        return path;
-    };
-    auto a = book(args), b = book(expectArgs);
-    if (!a.is_absolute() || !b.is_absolute()) return false;
-    if (normcase_path(a) == normcase_path(b)) return true;
-    auto ma = read_meta(a), mb = read_meta(b);
-    return ma && mb && ma->key == mb->key;
-}
-static std::optional<fs::path> find_shortcut(const fs::path &pdf, const std::wstring &expectArgs) {
-    fs::path d = desktop_dir();
-    for (auto &f : list_dir(d)) {
-        if (f.extension() != L".lnk" || is_reparse(f) || !file_exists(f)) continue;
-        if (shortcut_matches(f, expectArgs)) return f;
-    }
+// A null result is unrelated. An empty path is the shelf's own shortcut.
+static std::optional<fs::path> shortcut_book(const std::wstring &args) {
+    if (trim_text(to_utf8(args)).empty()) return fs::path{};
+    int n = 0;
+    LPWSTR *a = CommandLineToArgvW((L"reader " + args).c_str(), &n);
+    fs::path book;
+    if (a && n == 3 && std::wstring(a[1]) == L"--pdf") book = a[2];
+    if (a) LocalFree(a);
+    if (book.is_absolute()) return book;
     return std::nullopt;
 }
-static fs::path create_shortcut(const fs::path &pdf, bool shelfLink, const fs::path &iconOverride = {}) {
-    std::wstring stem, args;
-    fs::path icon;
-    if (!shelfLink) {
-        if (lower_wide(pdf.extension().wstring()) != L".pdf") throw std::runtime_error("请选择 PDF 文件。");
-        std::wstring s = pdf.stem().wstring();
-        if (s.size() > 160) s = s.substr(0, 160);
-        stem = s + L"（PDF 阅读）";
-        args = shortcut_reader_args(pdf);
-        icon = iconOverride.empty() ? asset_file(L"pdf-reader.ico") : iconOverride;
-    } else {
-        stem = L"PDF 书架";
-        args = L"";
-        icon = asset_file(L"pdf-shelf.ico");
+static bool read_desktop_link(const fs::path &lnk, std::optional<fs::path> &book) {
+    std::wstring target, args, wd, icon; int idx = 0;
+    if (!read_shortcut(lnk, target, args, wd, icon, idx)) return false;
+    auto canon = [](const fs::path &p) {
+        std::error_code ec;
+        fs::path c = fs::weakly_canonical(p, ec);
+        return lower_wide((ec ? p : c).lexically_normal().native());
+    };
+    static const fs::path exe = to_path(exe_path());
+    static const std::wstring canonical = canon(exe);
+    if (to_path(target) == exe || (!target.empty() && canon(to_path(target)) == canonical))
+        book = shortcut_book(args);
+    else book.reset();
+    return true;
+}
+static bool same_shortcut_book(const fs::path &a, const fs::path &b) {
+    if (a.empty() || b.empty()) return a.empty() && b.empty();
+    if (normcase_path(a) == normcase_path(b)) return true;
+    auto ma = read_meta(a);
+    if (!ma) return false;
+    auto mb = read_meta(b);
+    return mb && ma->key == mb->key;
+}
+// Publication checks and deletion deliberately bypass the display cache.
+static bool shortcut_matches(const fs::path &lnk, const std::wstring &expectArgs) {
+    std::optional<fs::path> book, expected = shortcut_book(expectArgs);
+    return expected && read_desktop_link(lnk, book) && book && same_shortcut_book(*book, *expected);
+}
+
+struct DesktopLinks {
+    struct Entry { Stamp stamp; std::optional<fs::path> book; };
+    using Index = std::map<fs::path, Entry>;
+    std::shared_ptr<const Index> entries = std::make_shared<Index>();
+    std::optional<fs::path> find(const fs::path &d, const fs::path &wanted, const std::function<bool()> &cancelled = {}) {
+        // Keep only this window's last scan. No watchers, timers, persistent
+        // index, or saved arguments from unrelated applications.
+        auto fresh = std::make_shared<Index>();
+        std::map<fs::path, bool> matches;
+        std::optional<fs::path> found;
+        for (auto &f : list_dir(d)) {
+            if (cancelled && cancelled()) return std::nullopt;
+            if (lower_wide(f.extension().wstring()) != L".lnk") continue;
+            DWORD attr = GetFileAttributesW(f.c_str());
+            if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
+            Stamp st = file_stamp(f);
+            auto it = entries->find(f);
+            std::optional<fs::path> book;
+            bool known = it != entries->end() && st.changed && st == it->second.stamp &&
+                         st.dev == it->second.stamp.dev && st.changed == it->second.stamp.changed;
+            if (known) book = it->second.book;
+            else if (!read_desktop_link(f, book)) continue;
+            if (st.changed && fresh->size() < 1024) fresh->emplace(f, Entry{st, book});
+            if (!book || found) continue;
+            auto [match, first] = matches.try_emplace(*book, false);
+            if (first) match->second = same_shortcut_book(*book, wanted);
+            if (match->second && (!known || shortcut_matches(f, wanted.empty() ? L"" : shortcut_reader_args(wanted)))) found = f;
+        }
+        entries = std::move(fresh);
+        return found;
     }
-    auto existing = find_shortcut(pdf, args);
-    if (existing) return *existing;
+};
+
+struct LinkScan {
+    int seq;
+    DesktopLinks links;
+    std::optional<fs::path> match;
+};
+struct DesktopLink { fs::path path; bool created; };
+static std::wstring link_text(std::wstring s, size_t limit) {
+    if (s.size() > limit) {
+        s.resize(limit);
+        if (!s.empty() && IS_HIGH_SURROGATE(s.back())) s.pop_back();
+    }
+    return s;
+}
+static DesktopLink create_shortcut(DesktopLinks &links, const fs::path &pdf, const fs::path &iconOverride = {}) {
+    const bool shelfLink = pdf.empty();
+    if (!shelfLink && lower_wide(pdf.extension().wstring()) != L".pdf") throw std::runtime_error("请选择 PDF 文件。");
+    const fs::path d = desktop_dir(true);
+    const std::wstring args = shelfLink ? L"" : shortcut_reader_args(pdf);
+    const std::wstring title = shelfLink ? L"PDF 书架" : pdf.stem().wstring();
+    const fs::path icon = shelfLink ? asset_file(L"pdf-shelf.ico") :
+        (iconOverride.empty() ? asset_file(L"pdf-reader.ico") : iconOverride);
+    auto reuse = [](const fs::path &path) -> DesktopLink {
+        shell_notify_update(path);
+        return {path, false};
+    };
+    if (auto existing = links.find(d, pdf)) return reuse(*existing);
     if (!file_exists(to_path(exe_path())) || !file_exists(icon) || (!shelfLink && !file_exists(pdf)))
         throw std::runtime_error("文件或阅读器已移动，请重新选择。");
-    fs::path d = desktop_dir();
-    fs::path temp = d / to_wide("~ph" + random_hex(6) + ".lnk");
-    std::wstring desc = shelfLink ? L"选择并阅读 PDF" : (L"PDF 阅读 · " + pdf.stem().wstring().substr(0, 80));
-    if (!write_shortcut(temp, to_path(exe_path()).wstring(), args, exe_dir(), icon.wstring(), desc)) throw std::runtime_error("无法创建快捷方式");
-    if (!shortcut_matches(temp, args)) { remove_file(temp); throw std::runtime_error("快捷方式路径过长，请缩短文件名或目录后重试。"); }
+
+    // Keep the temporary and final names on the same volume. The Shell path
+    // notification accepts at most MAX_PATH characters including the terminator.
+    struct Pending {
+        fs::path path;
+        bool owned = false;
+        ~Pending() { if (owned) remove_file(path); }
+    } tmp{d / to_wide("~ph" + random_hex(6) + ".lnk")};
+    if (tmp.path.native().size() >= MAX_PATH) throw std::runtime_error("桌面文件夹路径过长，请缩短后重试。");
+    std::wstring desc = shelfLink ? L"选择并阅读 PDF" : L"PDF 阅读 · " + link_text(title, 80);
+    if (!write_shortcut(tmp.path, to_path(exe_path()).wstring(), args, exe_dir(), icon.wstring(), desc))
+        throw std::runtime_error("无法在当前桌面写入快捷方式。");
+    tmp.owned = true;
+    if (!shortcut_matches(tmp.path, args)) throw std::runtime_error("快捷方式目标校验失败，请检查路径长度。");
     for (int n = 1; n < 10000; ++n) {
-        std::wstring name = stem + (n == 1 ? L"" : L" (" + std::to_wstring(n) + L")") + L".lnk";
-        fs::path dest = d / name;
-        if (!file_exists(dest)) {
-            if (MoveFileExW(temp.c_str(), dest.c_str(), 0)) return dest;
-            if (file_exists(dest) && shortcut_matches(dest, args)) { remove_file(temp); return dest; }
-        } else if (!is_reparse(dest) && shortcut_matches(dest, args)) { remove_file(temp); return dest; }
+        std::wstring tail = shelfLink ? L"" : L"（PDF 阅读）";
+        if (n > 1) tail += L" (" + std::to_wstring(n) + L")";
+        tail += L".lnk";
+        size_t used = (d / tail).native().size() + 1;
+        if (used >= MAX_PATH) throw std::runtime_error("桌面文件夹路径过长，请缩短后重试。");
+        auto name = link_text(title, std::min<size_t>(160, MAX_PATH - used));
+        if (name.empty()) throw std::runtime_error("桌面文件夹路径过长，请缩短后重试。");
+        fs::path dest = d / (name + tail);
+        if (MoveFileExW(tmp.path.c_str(), dest.c_str(), 0)) {
+            tmp.owned = false;
+            shell_notify_created(dest);
+            return {dest, true};
+        }
+        DWORD error = GetLastError();
+        if (file_exists(dest)) {
+            if (!is_reparse(dest) && shortcut_matches(dest, args)) return reuse(dest);
+            continue;
+        }
+        if (!dir_exists(dest) && error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+            throw std::runtime_error("无法保存桌面快捷方式。“" + utf8(dest.filename()) + "” " + win_error_text(error));
     }
-    remove_file(temp);
     throw std::runtime_error("同名快捷方式过多。");
 }
 
@@ -128,7 +199,9 @@ struct ShelfWindow {
     std::optional<fs::path> selected;
     std::optional<BookIdentity> info;
     std::string infoError;
-    int infoSeq = 0;
+    std::atomic<int> infoSeq{0};
+    int createWhenReady = -1;
+    bool checkingLinks = false;
     int scrollTop = 0, scrollDelta = 0;
     std::wstring term;
     EditField search;
@@ -137,6 +210,7 @@ struct ShelfWindow {
     std::wstring status_w;
     std::map<std::wstring, Img> coverThumbs;
     std::set<std::wstring> coverTried;
+    DesktopLinks links;
     bool linkExists = false;
     fs::path linkPath, relocating;
     Stamp linkStamp;
@@ -147,6 +221,7 @@ struct ShelfWindow {
     bool stopping = false;
     std::thread infoWorker, relocateWorker, repairWorker;
     ~ShelfWindow() {
+        ++infoSeq;
         { std::lock_guard lock(infoMutex); stopping = true; pendingInfo = {}; }
         infoWake.notify_one();
         for (auto *worker : {&infoWorker, &relocateWorker, &repairWorker})
@@ -186,7 +261,7 @@ struct ShelfWindow {
         ShowWindow(maximizeBox, info ? SW_SHOWNA : SW_HIDE);
     }
     void setMaximized(const std::string &key, const Stamp &stamp, bool enabled) {
-        if (!selected || file_stamp(*selected) != stamp) {
+        if (!selected || !file_stamp(*selected).same_revision(stamp)) {
             if (selected) select(*selected);
             updateStatus("文件已变化，请重新选择。");
             return;
@@ -276,7 +351,12 @@ struct ShelfWindow {
             if (meta && !recents.count(key)) recents[key] = recent_info(meta->key, meta->count);
         }
         double lastTs = 0;
-        for (auto &kv : pathsByKey) {
+        // Preserve insertion order when a placeholder is replaced by its content ID.
+        std::set<std::wstring> emitted;
+        for (auto &item : books) {
+            const auto &groupKey = keyOfPath.at(item);
+            if (!emitted.insert(groupKey).second) continue;
+            const auto &kv = *pathsByKey.find(groupKey);
             const std::wstring &key = kv.first;
             const auto &paths = kv.second;
             RecentInfo ri;
@@ -312,7 +392,7 @@ struct ShelfWindow {
         if (scrollTop < 0) scrollTop = 0;
         if (!selected || std::find(visible.begin(), visible.end(), *selected) == visible.end()) {
             if (!visible.empty()) select(visible[0]);
-            else { ++infoSeq; selected.reset(); info.reset(); syncMaximizeBox(); linkExists = false; infoError.clear(); }
+            else { ++infoSeq; checkingLinks = false; selected.reset(); info.reset(); syncMaximizeBox(); linkExists = false; infoError.clear(); }
         }
         layoutSearch();
     }
@@ -373,6 +453,7 @@ struct ShelfWindow {
     void start_info() {
         if (!selected) return;
         int seq = ++infoSeq;
+        checkingLinks = true;
         fs::path p = *selected;
         HWND h = hwnd;
         bool strict = read_settings().verifyBytes;
@@ -388,12 +469,24 @@ struct ShelfWindow {
             }
         });
         std::lock_guard lock(infoMutex);
-        pendingInfo = [h, seq, p, strict]() {
-            auto *r = new ShelfInfoResult();
-            r->seq = seq;
-            try { r->info = inspect_pdf(p, strict, true); r->ok = true; }
-            catch (const std::exception &e) { r->error = e.what(); }
-            if (!PostMessageW(h, WM_APP_INFO, 0, (LPARAM)r)) delete r;
+        pendingInfo = [this, h, seq, p, strict, snapshot = links]() {
+            auto stale = [this, seq]() { return seq != infoSeq.load(); };
+            auto result = std::make_unique<ShelfInfoResult>();
+            result->seq = seq;
+            try { result->info = inspect_pdf(p, strict, true); result->ok = true; }
+            catch (const std::exception &e) { result->error = e.what(); }
+            // Allow reading as soon as the cover is ready. Shell objects stay
+            // on the existing COM-initialized worker, only plain data crosses.
+            bool ok = result->ok;
+            if (stale() || !PostMessageW(h, WM_APP_INFO, 0, (LPARAM)result.get())) return;
+            result.release();
+            if (!ok || stale()) return;
+            auto scan = std::make_unique<LinkScan>(LinkScan{seq, snapshot, {}});
+            try {
+                wic_init_thread();
+                scan->match = scan->links.find(desktop_dir(true), p, stale);
+            } catch (...) { /* A desktop lookup must never prevent reading. */ }
+            if (!stale() && PostMessageW(h, WM_APP_LINKS, 0, (LPARAM)scan.get())) scan.release();
         };
         infoWake.notify_one();
     }
@@ -410,14 +503,17 @@ struct ShelfWindow {
         ensureVisible();
         InvalidateRect(hwnd, nullptr, FALSE);
     }
+    void remember_link(const fs::path &path) {
+        linkExists = false;
+        try {
+            linkPath = path; linkStamp = file_stamp(linkPath); linkHash = sha256_file(linkPath);
+            linkExists = true;
+        } catch (...) {}
+    }
     void refresh_link_and_text() {
         linkExists = false;
         if (!selected) return;
-        auto ex = find_shortcut(*selected, shortcut_reader_args(*selected));
-        if (ex) try {
-            linkPath = *ex; linkStamp = file_stamp(linkPath); linkHash = sha256_file(linkPath);
-            linkExists = true;
-        } catch (...) {}
+        if (auto ex = links.find(desktop_dir(), *selected)) remember_link(*ex);
     }
     bool update_books(std::vector<fs::path> newBooks) {
         try { save_books(newBooks); }
@@ -594,7 +690,7 @@ struct ShelfWindow {
         choose_copy(nw);
     }
     void toggle_link() {
-        if (!selected || !info) return;
+        if (!selected || !info || checkingLinks) return;
         try {
             if (linkExists) {
                 if (!msg_yesno(hwnd, L"仅将此书的桌面入口移到回收站？")) return;
@@ -604,6 +700,7 @@ struct ShelfWindow {
                     if (recycle_file(linkPath)) statusText = "快捷方式已移到回收站，PDF 和阅读进度已保留。";
                     else statusText = "桌面快捷方式已变化，已刷新状态，未删除。";
                 } else statusText = "桌面快捷方式已变化，已刷新状态，未删除。";
+                refresh_link_and_text();
             } else {
                 fs::path iconOverride;
                 if (!info->cover.empty()) {
@@ -616,16 +713,43 @@ struct ShelfWindow {
                         iconOverride = ip;
                     }
                 }
-                if (file_stamp(*selected) != info->stamp) return;
-                create_shortcut(*selected, false, iconOverride);
-                statusText = "已创建桌面快捷方式。";
+                Stamp current = file_stamp(*selected);
+                if (current != info->stamp || current.dev != info->stamp.dev || current.changed != info->stamp.changed) {
+                    select(*selected);
+                    updateStatus("文件已变化，请重新选择。");
+                    return;
+                }
+                auto result = create_shortcut(links, *selected, iconOverride);
+                remember_link(result.path);
+                statusText = (result.created ? "已创建 · " : "桌面已有 · ") + utf8(result.path.stem());
             }
-            refresh_link_and_text();
         } catch (const std::exception &e) {
+            statusText = linkExists ? "未能删除桌面快捷方式。" : "未能创建桌面快捷方式。";
             msg_error(hwnd, (linkExists ? std::wstring(L"删除失败，请检查桌面权限和文件路径。\n") : std::wstring(L"创建失败，请检查桌面权限和文件路径。\n")) + u16(e.what()));
         }
         updateStatus(statusText);
         InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    // The context command is never a delete operation, even if loading the
+    // cover finishes while the popup is open. Keep the original action.
+    void shortcut_command(bool locate) {
+        if (!selected) return;
+        if (!info || checkingLinks) {
+            if (infoError.empty() && !locate) {
+                createWhenReady = infoSeq;
+                updateStatus("正在检查桌面，完成后将为此书创建入口…");
+            } else updateStatus("请等待书籍读取完成后重试。");
+            return;
+        }
+        if (locate) refresh_link_and_text();
+        if (linkExists) {
+            shell_notify_update(linkPath);
+            if (locate) {
+                reveal_in_explorer(linkPath);
+                updateStatus("桌面入口 · " + utf8(linkPath.stem()));
+            } else updateStatus("桌面已有此书，右键可定位快捷方式。");
+        } else if (locate) updateStatus("桌面快捷方式已移动或删除，可重新创建。");
+        else toggle_link();
     }
     void show_locations_popup(fs::path path, int sx, int sy, bool context = false) {
         if (path.empty()) return;
@@ -653,16 +777,19 @@ struct ShelfWindow {
         items.push_back({302, L"复制文件夹路径"});
         std::optional<Meta> target;
         bool checked = false;
+        bool locate = linkExists;
         if (context && !missing) {
             if (info) target = Meta{info->stamp, info->key, info->count};
             else if (!read_settings().verifyBytes) target = read_meta(path);
             checked = target && read_preferences(target->key).openMaximized;
             items.push_back({0, L"", false, false, true});
             items.push_back({ID_MAXIMIZED, MAXIMIZED_LABEL, checked, !target});
+            items.push_back({ID_SHORTCUT, locate ? L"定位桌面快捷方式" : L"创建桌面快捷方式"});
         }
         int cmd = popup_menu(hwnd, sx, sy, items);
         if (cmd == ID_MAXIMIZED && target && selected == path)
             setMaximized(target->key, target->stamp, !checked);
+        else if (cmd == ID_SHORTCUT && selected == path) shortcut_command(locate);
         else if (cmd == 100) relocate();
         else if (cmd >= 200 && cmd < 300) {
             int n = cmd - 200;
@@ -695,7 +822,22 @@ struct ShelfWindow {
         try {
             auto files = maintenance::preview(*dir);
             int notes = 0; for (auto &kv : files) notes += kv.second.notes;
-            msg_info(hwnd, L"已核验 " + std::to_wstring(files.size()) + L" 项，包含 " + std::to_wstring(notes) + L" 条批注。当前数据未修改。");
+            int backup=0,keep=0,conflict=0,missing=0;
+            for (auto &[src,entry]:files) {
+                auto name=src;
+                if (src.ends_with(".bak")) {
+                    name=src.substr(0,src.size()-4)+".json";
+                    ++backup;
+                    if (files.count(name)) continue;
+                }
+                auto path=profile_dir()/to_wide(name);
+                if (dir_exists(path) || is_reparse(path)) ++conflict;
+                else if (file_exists(path)) ++keep;
+                else ++missing;
+            }
+            msg_info(hwnd,L"已核验 "+std::to_wstring(files.size())+L" 项，包含 "+std::to_wstring(notes)+
+                L" 条批注。\n可补回 "+std::to_wstring(missing)+L" 项，已有 "+std::to_wstring(keep)+
+                L" 项，路径冲突 "+std::to_wstring(conflict)+L" 项，备用记录 "+std::to_wstring(backup)+L" 项。当前数据未修改。");
         } catch (const std::exception &e) { msg_error(hwnd, u16(e.what())); }
     }
     void restore_data() {
@@ -704,12 +846,23 @@ struct ShelfWindow {
         try {
             auto files = maintenance::preview(*dir);
             std::map<std::string, maintenance::BackupEntry> missing;
+            int previous=0;
             for (auto &kv : files) {
-                if (kv.first.size() > 4 && kv.first.substr(kv.first.size() - 4) == ".bak") continue;
-                if (!file_exists(profile_dir() / to_wide(kv.first))) missing[kv.first] = kv.second;
+                auto name=kv.first;
+                if (name.ends_with(".bak")) {
+                    name=name.substr(0,name.size()-4)+".json";
+                    if (files.count(name)) continue;
+                }
+                auto path=profile_dir()/to_wide(name);
+                if (dir_exists(path) || is_reparse(path)) throw std::runtime_error("恢复路径冲突："+name);
+                if (!file_exists(path)) {
+                    missing.insert(kv);
+                    if (name!=kv.first) ++previous;
+                }
             }
             if (missing.empty()) { msg_info(hwnd, L"没有缺失的数据文件。现有进度、书架和批注保持不变。"); return; }
             std::wstring q = L"从此备份补回 " + std::to_wstring(missing.size()) + L" 个缺失的数据文件？\n" + dir->wstring() + L"\n请先关闭阅读窗口。已有文件会跳过，不合并、不覆盖。";
+            if (previous) q+=L"\n其中 "+std::to_wstring(previous)+L" 项只有上一版备用记录，将使用该版本。";
             if (!msg_yesno(hwnd, q)) return;
             // check running readers
             struct C { bool found = false; };
@@ -937,13 +1090,13 @@ struct ShelfWindow {
         else mainText = L"全屏阅读";
         fill_round(dc, mb, uipx(8), mainEnabled ? C_GREEN : RGB(150, 168, 158));
         draw_text(dc, f15b, mainText, mb, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        bool linkEnabled = selected && info.has_value();
+        bool linkEnabled = selected && info.has_value() && !checkingLinks;
         paintedMain = mainEnabled ? mb : RECT{};
         paintedLink = linkEnabled ? lbk : RECT{};
         COLORREF lbg = linkExists ? RGB(251, 237, 232) : C_MINT2;
         COLORREF lfg = linkExists ? RGB(154, 64, 46) : C_GREEN;
         fill_round(dc, lbk, uipx(8), linkEnabled ? lbg : RGB(235, 240, 236));
-        std::wstring ltext = linkExists ? L"删除桌面快捷方式" : (linkEnabled ? L"创建桌面快捷方式" : L"创建桌面快捷方式");
+        std::wstring ltext = checkingLinks ? L"正在检查桌面…" : (linkExists ? L"删除桌面快捷方式" : L"创建桌面快捷方式");
         draw_text(dc, ui_font(14, true), ltext, lbk, linkEnabled ? lfg : RGB(160, 172, 166), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         // status
         draw_text(dc, f12, status_w, {dr.left + uipx(16), dr.top + uipx(205), dr.right - uipx(16), dr.top + uipx(229)}, C_SUB2, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1035,7 +1188,7 @@ struct ShelfWindow {
             if (cmd == 1) backup_data(); else if (cmd == 2) preview_data(); else if (cmd == 3) restore_data();
             else if (cmd == 4) repair_links(); else if (cmd == 5) forget();
             else if (cmd == 6) {
-                try { create_shortcut({}, true); updateStatus("书架桌面入口已就绪"); }
+                try { create_shortcut(links, {}); updateStatus("书架桌面入口已就绪"); }
                 catch (const std::exception &e) { msg_error(hwnd, u16(e.what())); }
             }
             return;
@@ -1206,7 +1359,9 @@ static LRESULT CALLBACK shelf_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             if (w == 3) return sw->scrollTop;
             if (w == 4) return sw->info && !sw->info->cover.empty();
             if (w == 5) { sw->toggle_link(); return sw->linkExists; }
-            if (w == 6) { create_shortcut({}, true); return 1; }
+            if (w == 6) { create_shortcut(sw->links, {}); return 1; }
+            if (w == 7) return sw->linkExists;
+            if (w == 8) return sw->checkingLinks;
             return 0;
 #endif
         case WM_DROPFILES: sw->add_dropped((HDROP)w); return 0;
@@ -1214,24 +1369,56 @@ static LRESULT CALLBACK shelf_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             std::unique_ptr<ShelfInfoResult> r((ShelfInfoResult *)l);
             if (r->seq != sw->infoSeq) return 0;
             if (r->ok) {
-                sw->info = r->info;
+                sw->info = std::move(r->info);
                 sw->infoError.clear();
                 if (sw->selected) {
                     auto meta = read_meta(*sw->selected);
                     if (meta && sw->keyOfPath[*sw->selected] != to_wide(meta->key)) {
                         sw->preferred[to_wide(meta->key)] = *sw->selected;
-                        sw->regroup(); sw->rows();
+                        auto [anchor, offset] = sw->viewport();
+                        auto order = sw->grouped;
+                        sw->regroup();
+                        // Keep the old row positions through late metadata and duplicate merges.
+                        std::map<std::wstring,size_t> rank;
+                        for (auto &p : order) if (sw->keyOfPath.count(p))
+                            rank.try_emplace(sw->keyOfPath.at(p),rank.size());
+                        for (auto &p : sw->grouped) rank.try_emplace(sw->keyOfPath.at(p),rank.size());
+                        std::stable_sort(sw->grouped.begin(),sw->grouped.end(),[&](auto &a,auto &b){
+                            return rank.at(sw->keyOfPath.at(a)) < rank.at(sw->keyOfPath.at(b));
+                        });
+                        sw->rows();
+                        if (!anchor.empty() && sw->keyOfPath.count(anchor)) {
+                            auto it=std::find_if(sw->visible.begin(),sw->visible.end(),[&](auto &p){
+                                return sw->keyOfPath.at(p)==sw->keyOfPath.at(anchor);
+                            });
+                            if (it!=sw->visible.end()) sw->scrollTop=(int)(it-sw->visible.begin())*sw->RowH()+offset;
+                            sw->rows();
+                        }
                     }
-                    sw->refresh_link_and_text();
-                    sw->positions[*sw->selected] = {progress_page(r->info.key, r->info.count), sw->positions[*sw->selected].second};
+                    if (sw->infoSeq != r->seq || !sw->selected || !sw->info) return 0;
+                    sw->positions[*sw->selected].first = progress_page(sw->info->key, sw->info->count);
                 }
-                sw->status_w.clear();
+                if (sw->createWhenReady != r->seq) sw->status_w.clear();
             } else {
                 sw->info.reset();
                 sw->infoError = r->error;
-                sw->linkExists = false;
+                sw->linkExists = sw->checkingLinks = false;
+                if (sw->createWhenReady == r->seq) sw->updateStatus("书籍读取失败，未创建快捷方式。");
             }
             sw->syncMaximizeBox();
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        case WM_APP_LINKS: {
+            std::unique_ptr<LinkScan> r((LinkScan *)l);
+            if (r->seq != sw->infoSeq || !sw->selected || !sw->info) return 0;
+            sw->checkingLinks = false;
+            sw->links = std::move(r->links);
+            if (r->match) sw->remember_link(*r->match);
+            if (sw->createWhenReady == r->seq) {
+                sw->createWhenReady = -1;
+                sw->shortcut_command(false);
+            }
             InvalidateRect(h, nullptr, FALSE);
             return 0;
         }
@@ -1262,6 +1449,7 @@ static LRESULT CALLBACK shelf_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             else if (w == TM_STARTUP) { KillTimer(h, TM_STARTUP); if (!sw->startupNoteU8.empty()) msg_warn(h, u16(sw->startupNoteU8)); }
             return 0;
         case WM_CLOSE:
+            ++sw->infoSeq;
             KillTimer(h, TM_OPEN);
             locations().save();
             DestroyWindow(h);

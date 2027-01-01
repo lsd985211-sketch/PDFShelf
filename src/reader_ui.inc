@@ -16,12 +16,24 @@ static std::vector<std::wstring> wrap_lines(HDC dc, HFONT f, const std::wstring 
         std::wstring para = text.substr(pos, nl == std::wstring::npos ? std::wstring::npos : nl - pos);
         pos = nl == std::wstring::npos ? text.size() + 1 : nl + 1;
         if (para.empty()) { out.push_back(L""); continue; }
-        std::wstring cur;
-        for (wchar_t c : para) {
-            cur.push_back(c);
-            if (text_width(dc, f, cur) > maxw && cur.size() > 1) { cur.pop_back(); out.push_back(cur); cur.clear(); cur.push_back(c); }
+        // Measure a whole run in one GDI call. Measuring every prefix
+        // repeatedly was the largest cost when 60 result cards changed.
+        for (size_t at=0; at<para.size();) {
+            int fit=0, count=(int)std::min<size_t>(para.size()-at,4096);
+            SIZE bounds{};
+            auto old=SelectObject(dc,f);
+            BOOL ok=GetTextExtentExPointW(dc,para.data()+at,count,std::max(1,maxw),&fit,nullptr,&bounds);
+            SelectObject(dc,old);
+            if (!ok) {
+                fit=1;
+                while (fit<count && text_width(dc,f,para.substr(at,fit+1))<=maxw) ++fit;
+            }
+            fit=std::clamp(fit,1,count);
+            if (at+fit<para.size() && IS_HIGH_SURROGATE(para[at+fit-1]) &&
+                IS_LOW_SURROGATE(para[at+fit])) fit+=(fit==1?1:-1);
+            out.emplace_back(para,at,fit);
+            at+=fit;
         }
-        if (!cur.empty()) out.push_back(cur);
     }
     return out;
 }
@@ -117,7 +129,8 @@ void ReaderWindow::computeFindLayout(HDC dc) {
     const bool multi = hits.size() > 1;
     const bool decisions = originValid && (std::abs(origin.p-position()) >= .0008 || std::abs(origin.u-u) >= .001 || origin.z != z);
     std::wstring total = L"/ "+std::to_wstring(hits.size());
-    if (searchKey.size()>1 && !searching) total+=searchScope==SearchScope::Any ? L" · 任一" :
+    if (noText && !searchKey.empty()) total=L"无文字层";
+    else if (searchKey.size()>1 && !searching) total+=searchScope==SearchScope::Any ? L" · 任一" :
         searchScope==SearchScope::Page ? L" · 同页" : L" · 同句";
     if (searching) total += L" · "+std::to_wstring(scanned*100/std::max(1,count))+L"%";
     else if (hits.size() == 1) total += L" · 第 "+std::to_wstring(hits[0].first+1)+L" 页";
@@ -1414,7 +1427,7 @@ void ReaderWindow::paintPanel(HDC dc) {
         draw_text(dc, f13, showInk ? L"隐藏批注" : L"显示批注", {pr.right - uipx(146), pr.top + uipx(3), pr.right - uipx(50), pr.top + uipx(39)}, C_MINT, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         panelHits.push_back({{pr.right - uipx(146), pr.top + uipx(3), pr.right - uipx(50), pr.top + uipx(39)}, [this]() { toggleInk(!showInk); }});
         // count + filter
-        draw_text(dc, f12, std::to_wstring(notesPanelTotal) + L" 条", {pr.left + uipx(14), pr.top + uipx(54), pr.left + uipx(120), pr.top + uipx(78)}, C_SUB, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_text(dc, f12, notesPanelLoaded ? std::to_wstring(notesPanelTotal) + L" 条" : L"加载中…", {pr.left + uipx(14), pr.top + uipx(54), pr.left + uipx(120), pr.top + uipx(78)}, C_SUB, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         RECT filtR = {pr.right - uipx(90), pr.top + uipx(42), pr.right - uipx(12), pr.top + uipx(80)};
         draw_text(dc, f13, notesPanelKindFilter=="star" ? L"★ 重点 ▾" : (!notesPanelKindFilter.empty() || !notesPanelColorFilter.empty()) ? L"筛选 •" : L"筛选", filtR, C_MINT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         panelHits.push_back({filtR, [this, filtR]() {
@@ -1562,7 +1575,7 @@ void ReaderWindow::paintPanel(HDC dc) {
         }
         if (notesPanelItems.empty()) {
             bool filtered = !notesPanelFilter.empty() || !notesPanelKindFilter.empty() || !notesPanelColorFilter.empty();
-            auto message = notesPanelError ? L"批注读取失败，请关闭面板后重试。" :
+            auto message = !notesPanelLoaded ? L"正在读取批注…" : notesPanelError ? L"批注读取失败，请关闭面板后重试。" :
                            filtered ? L"没有符合条件的批注。" : L"选中文字即可高亮或写批注。";
             draw_text(dc, f13, message, {tx, listTop + uipx(20), tx + tw, listTop + uipx(56)}, C_SUB, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
@@ -2566,7 +2579,8 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             rw->overBar = false;
             rw->scheduleBarHide();
             [[fallthrough]];
-        case WM_KILLFOCUS: case WM_CANCELMODE: case WM_ENTERSIZEMOVE: case WM_NCLBUTTONDOWN:
+        case WM_KILLFOCUS: rw->zoomRemainder=0; [[fallthrough]];
+        case WM_CANCELMODE: case WM_ENTERSIZEMOVE: case WM_NCLBUTTONDOWN:
         case WM_NCRBUTTONDOWN: case WM_NCLBUTTONDBLCLK:
             rw->stopButton();
             rw->cancelBarReveal();
@@ -2648,6 +2662,7 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         case WM_XBUTTONDOWN: rw->stopButton(); if (HIWORD(w) == XBUTTON1) rw->back(false); else if (HIWORD(w) == XBUTTON2) rw->back(true); return 0;
         case WM_MOUSEWHEEL: rw->stopButton(); rw->mouseWheel(GET_WHEEL_DELTA_WPARAM(w), GET_X_LPARAM(l), GET_Y_LPARAM(l), w); return 0;
         case WM_KEYUP:
+            if (w==VK_CONTROL || w==VK_LCONTROL || w==VK_RCONTROL) rw->zoomRemainder=0;
             // Windows supplies autorepeat. Key-up only requests the sharp
             // landing page, never another turn or a second repeat timer.
             if (w==VK_LEFT || w==VK_RIGHT) rw->finishTurn(w==VK_RIGHT?1:-1);
@@ -2906,6 +2921,10 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 case 208: return rw->layers.size();
                 case 209: return rw->pageNotes.size();
                 case 203: return rw->front ? (LRESULT)std::hash<std::string_view>{}(std::string_view((const char*)rw->front->px.data(),rw->front->px.size())) : 0;
+                case 210: return rw->notesPanelLoaded;
+                case 211: return rw->noText;
+                case 212: return rw->resumeBusy;
+                case 213: return rw->notesPanelTotal;
                 case 204: return rw->layers.count(rw->currentPage()) && rw->pageNotes.count(rw->currentPage());
                 case 205: return rw->paperPixels.empty() ? 0 : (LRESULT)std::hash<std::string_view>{}(std::string_view((const char*)rw->paperPixels.data(),rw->paperPixels.size()));
                 case 160:
@@ -3095,6 +3114,7 @@ void ReaderWindow::setup() {
     layout(viewW, viewH, z, std::nullopt);
     long long sy = pixel(initialPos);
     moveTo(sy, (int)std::llround((double)viewW / 2.0 - (double)pageWidth * resumeU), false);
+    if (resumeBusy) later(TM_RESUME,80,[this]{retryResume();});
     if (initialVisit) { dirty = true; later(TM_SAVE, 750, [this]() { save(); }); }
     if (!labelsReady) startLabels();
     syncInputs();

@@ -35,7 +35,7 @@ static const UINT BM_CROP = WM_APP + 8;
 enum TimerId : UINT_PTR {
     TM_TIP = 100, TM_TIPHIDE, TM_SAVE, TM_SETTLE, TM_AUTO, TM_EDGE, TM_WHEEL, TM_LOWRES,
     TM_TURN, TM_AHEAD, TM_HIDE_BAR, TM_TOP_EDGE, TM_TAP, TM_RESIZE, TM_LABELS, TM_SEARCH,
-    TM_OPEN_VISIT, TM_TRIM, TM_COOL, TM_SLIDER, TM_PANEL_SCROLL, TM_EXPORT, TM_THUMB_TRIM, TM_PICTURE, TM_SCRUB_STEP, TM_TEXT_HOLD, TM_BUTTON_REPEAT, TM_RESULTS_FOLLOW
+    TM_OPEN_VISIT, TM_TRIM, TM_COOL, TM_SLIDER, TM_PANEL_SCROLL, TM_EXPORT, TM_THUMB_TRIM, TM_PICTURE, TM_SCRUB_STEP, TM_TEXT_HOLD, TM_BUTTON_REPEAT, TM_RESULTS_FOLLOW, TM_RETRY_NOTES, TM_RESUME, TM_FILTER
 };
 
 // Extra contiguous pixels for fine thumb motion. A step always uses
@@ -65,7 +65,7 @@ struct PageMatches {
     std::vector<int> termCounts, termStarts;
     SearchLayout layout;
 };
-struct SearchDoneMsg { int start = 0, scanned = 0; bool done = false; int token = 0; bool ok = false; std::string err; std::vector<PageMatches> pages; };
+struct SearchDoneMsg { bool hasText=false; int start = 0, scanned = 0; bool done = false; int token = 0; bool ok = false; std::string err; std::vector<PageMatches> pages; };
 struct BoxesMsg { SearchLayout layout; int page = 0; int token = 0; bool ok = false; std::string err; std::vector<std::vector<std::array<double, 4>>> matches; };
 struct CropMsg { int key = -1, generation = 0; Img img; bool retry = false; };
 
@@ -333,7 +333,19 @@ struct ReaderWindow {
 
     // reading position
     double initialPos = 0;
-    bool expectedExists = false;
+    bool expectedExists = false, resumeBusy=false;
+    int resumeTries=0, saveRetries=0, zoomRemainder=0;
+    Stamp waitingStamp;
+    void retryResume();
+    std::map<int,int> noteFailures;
+    std::atomic<int> filterSeq{0};
+    struct FilterCache {
+        Stamp stamp,wal;
+        int generation=-1;
+        std::vector<Note> rows;
+        std::vector<std::wstring> text;
+    };
+    std::shared_ptr<FilterCache> filterCache;
     std::string expectedRaw;
     bool dirty = false;
     long long saveSeq = 0;
@@ -369,6 +381,14 @@ struct ReaderWindow {
     int direction = 1;
     double lastMove = 0;
     double savedLastTurn = 0;
+    struct Pressure {
+        HANDLE event=CreateMemoryResourceNotification(LowMemoryResourceNotification);
+        ~Pressure(){if(event) CloseHandle(event);}
+        bool low() const {
+            BOOL value=FALSE;
+            return event && QueryMemoryResourceNotification(event,&value) && value;
+        }
+    } pressure;
     int turnStep = 0, rapidTurnDir = 0;
     long long turnFloor = 0;
     int predict = -1;
@@ -559,7 +579,7 @@ struct ReaderWindow {
 
     // search
     std::atomic<int> searchToken{0};
-    bool searching = false;
+    bool searching = false, noText=false;
     std::string searchTerm;      // raw keyword
     SearchTerms searchKey;
     SearchScope searchScope=SearchScope::Any, pendingScope=SearchScope::Any;

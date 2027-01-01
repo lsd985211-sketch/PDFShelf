@@ -107,7 +107,7 @@ for turn in range(2):
         wait(lambda:val(6)==32,'jump')
         key(h,c.VK_ESCAPE)
         wait(lambda:val(12)==orig and val(61) and val(9),'restore')
-        raw=json.loads(next((Path(temp.name)/'CellBookViewer').glob('find-v2-*.json')).read_text('utf8'))
+        raw=json.loads(next((Path(temp.name)/'CellBookViewer').glob('find-v3-*.json')).read_text('utf8'))
         assert 'Alpha links 3.14 units to BETA' in raw[0]
         key(h,c.VK_F12);wait(lambda:val(21)==2,'outline')
         enter(301,'unit Zebra');assert val(166)==1

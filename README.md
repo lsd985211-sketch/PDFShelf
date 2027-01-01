@@ -20,6 +20,6 @@
 
 ## 开发
 
-PDF 书架使用 C++20 和 Win32 开发，采用 MuPDF 渲染页面、PDFium 生成预览。
+当前源码版本为 2.4.0。PDF 书架使用 C++20 和 Win32 开发，采用 MuPDF 渲染页面、PDFium 生成预览。
 
 [构建与测试](BUILD.md) · [第三方组件](BUILD.md#许可证和第三方组件) · [AGPL-3.0-or-later](LICENSE)

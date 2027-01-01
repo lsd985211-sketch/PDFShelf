@@ -167,7 +167,9 @@ void ReaderWindow::go(double p, const Stop *v, bool remember, const std::string 
     int step = currentPage() - (int)before.p;
     if (discrete && std::abs(step) == 1 && std::abs(position() - currentPage()) < 0.001) {
         int future = currentPage() + step;
-        if (step == turnStep && elapsed >= 0.1 && elapsed < 30 && future >= 0 && future < count && 1LL * viewW * viewH <= 4500000)
+        // One adjacent step makes a one-frame prediction useful immediately,
+        // especially on scanned pages. Never speculate during key repeat.
+        if (elapsed>=.1 && future>=0 && future<count && 1LL*viewW*viewH<=4500000 && !pressure.low())
             predict = future;
         turnStep = step;
     } else {
@@ -275,9 +277,13 @@ void ReaderWindow::wheel(int delta, bool ctrl, int sx, int sy) {
     // top edge hover not needed when wheel
     if (ctrl) {
         cancelTimer(TM_WHEEL);
-        wheelZoom(z + (delta > 0 ? 10 : -10),sx,sy);
+        zoomRemainder+=delta;
+        int ticks=zoomRemainder/WHEEL_DELTA;
+        zoomRemainder%=WHEEL_DELTA;
+        if (ticks) wheelZoom(z + ticks*10,sx,sy);
         return;
     }
+    zoomRemainder = 0;
     double step = -delta * std::min(150.0, viewH * 0.18) / 120.0;
     // A reversal cancels the remaining travel from previous wheel events.
     if (timers.count(TM_WHEEL) && (wheelGoal - y) * step < 0) cancelTimer(TM_WHEEL);
@@ -424,7 +430,7 @@ void ReaderWindow::sliderDone() {
 void ReaderWindow::openWorker(PdfDoc &doc) const {
     auto same=[&] {
         auto st=file_stamp(pdf);
-        return st==atOpen && st.dev==atOpen.dev;
+        return st.same_revision(atOpen);
     };
     if (!stamp_valid(atOpen)) { doc.open(pdf); return; }
     if (!same()) throw std::runtime_error("原书已变化，请重新打开");
@@ -514,7 +520,7 @@ void ReaderWindow::renderLoop() {
                     std::lock_guard<std::mutex> lk(renderMu);
                     newer = renderLatest.seq != handled || renderStop;
                 }
-                if (!newer) {
+                if (!newer && !pressure.low()) {
                     auto ar = std::make_shared<Raster>(doc.render_view(req.predictBands, req.viewW, req.viewH, req.pageWidth, req.xoff, false, nullptr, 0, 0, 0));
                     ahead = ar; aheadY = req.predictY; aheadPageWidth = req.pageWidth; aheadXoff = req.xoff; aheadViewW = req.viewW; aheadViewH = req.viewH;
                 }
@@ -705,18 +711,29 @@ void ReaderWindow::ensureLayers() {
     for (auto it = pageNotes.begin(); it != pageNotes.end();) {
         if (it->first < first - 3 || it->first > last + 3) pageNotes.erase(it++); else ++it;
     }
+    std::erase_if(noteFailures,[&](const auto &item){return item.first<first || item.first>last;});
     // page notes
     for (int i = first; i <= last; ++i) {
         if (originValid) requestBoxes(i);
         if (pageNotes.count(i) || notePending.count(i)) continue;
+        if (noteFailures.count(i) && (timers.count(TM_RETRY_NOTES) || noteFailures.at(i)>10)) continue;
         notePending.insert(i);
         runBg(1, [this, i, generation = noteGeneration](PdfDoc &) {
             std::vector<PageNote> notes;
-            try { NoteStore st(profile, key, count); notes = st.read_page(i + 1); } catch (...) {}
+            bool ok=true;
+            try { NoteStore st(profile, key, count); notes = st.read_page(i + 1); } catch (...) { ok=false; }
             if (!alive->load()) return;
-            auto fn = new std::function<void()>([this, i, generation, notes = std::move(notes)]() {
+            auto fn = new std::function<void()>([this, i, generation, ok, notes = std::move(notes)]() {
                 if (generation != noteGeneration) return;
                 notePending.erase(i);
+                if (!ok) {
+                    if (hidden || edges.empty() || i<index(y) || i>index(y+viewH-1)) return;
+                    int tries=++noteFailures[i];
+                    if (tries<=10) later(TM_RETRY_NOTES,std::min(450,60*tries),[this]{ensureLayers();});
+                    else say(L"此页批注暂时无法读取，打开批注面板可重试");
+                    return;
+                }
+                noteFailures.erase(i);
                 pageNotes[i] = std::move(notes);
                 if (!closed && !timers.count(TM_AUTO)) later(TM_AUTO, 120, [this]() { autoNotes(); });
                 if (!closed && showInk && !pageNotes[i].empty() && !edges.empty() &&
@@ -730,6 +747,7 @@ void ReaderWindow::ensureLayers() {
         if (!timers.count(TM_SETTLE)) later(TM_SETTLE,300,[this](){ ensureLayers(); });
         return;
     }
+    if (pressure.low()) return;
     requestLayer(direction>0 ? last+1 : first-1);
     requestLayer(direction>0 ? first-1 : last+1);
 }
@@ -833,8 +851,52 @@ void ReaderWindow::startLabels() {
     });
 }
 
+void ReaderWindow::retryResume() {
+    if (!resumeBusy || closed) return;
+    runBg(0,[this,remember=prefs.remember](PdfDoc &){
+        auto before=file_stamp(position_path(key));
+        ResumeState rs;
+        try { rs=read_resume(key,count,remember); } catch (...) { rs.busy=true; }
+        if (!alive->load()) return;
+        auto fn=new std::function<void()>([this,before,rs=std::move(rs)]{
+            if (!resumeBusy || closed) return;
+            if (rs.busy || !before.same_revision(file_stamp(position_path(key)))) {
+                if (++resumeTries<15) later(TM_RESUME, std::min(500,60*resumeTries),[this]{retryResume();});
+                else say(L"暂时无法读取进度，继续翻页时重试");
+                return;
+            }
+            if (stamp_valid(waitingStamp) && !before.same_revision(waitingStamp)) {
+                say(L"进度已由其他窗口更新，未覆盖。请重新打开");
+                return;
+            }
+            expectedExists=rs.expected_exists; expectedRaw=rs.expected; resumeBusy=false;
+            if (dirty || originValid || initialVisit) {
+                if (dirty && !originValid) later(TM_SAVE,500,[this]{save();});
+                say(L"进度已解锁，保留当前阅读位置");
+                return;
+            }
+            if (rs.hasNavigation) readingPath.load(&rs.navigation);
+            if (!rs.raw.empty()) {
+                if (prefs.remember && rs.view.has) {
+                    u=rs.view.u;
+                    layout(viewW, viewH, rs.view.z, std::nullopt);
+                    dirty=false; cancelTimer(TM_SAVE);
+                }
+                moveTo(pixel(rs.position),(int)std::llround(viewW*.5-pageWidth*u),false);
+                say(rs.warning.empty()?L"已恢复阅读进度":u16(rs.warning));
+            }
+        });
+        if (!PostMessageW(hwnd,BM_BG_TASK,0,(LPARAM)fn)) delete fn;
+    });
+}
+
 bool ReaderWindow::save() {
     if (!dirty || originValid) return true;
+    if (resumeBusy) {
+        if (resumeTries>=15) { resumeTries=0; retryResume(); }
+        say(L"原进度仍未读取，暂未保存");
+        return false;
+    }
     try {
         ++saveSeq;
         J nav = readingPath.snapshot();
@@ -844,11 +906,14 @@ bool ReaderWindow::save() {
             throw std::runtime_error("阅读记录或原书已变化，未覆盖。");
         }
         expectedExists = ne;
-        expectedRaw = nr;
+        expectedRaw = nr; saveRetries=0;
         dirty = false;
         return true;
     } catch (const std::exception &e) {
-        errorMsg(e);
+        if (std::string(e.what()).find("未能读取原有记录")!=std::string::npos && ++saveRetries<=6) {
+            later(TM_SAVE,600,[this]{save();});
+            say(L"进度文件暂时被占用，正在重试");
+        } else errorMsg(e);
         return false;
     }
 }
@@ -936,7 +1001,7 @@ void ReaderWindow::startSearchScan() {
     wantedHit = -1; chosenHit = -1;
     rankInput.setText(L"");
     scanned=0;
-    searching = !searchKey.empty();
+    searching = !searchKey.empty(); noText=false;
     searchPages.clear(); resultsState={};
     if (panel==PanelKind::Results) panelHits.clear();
     preserveResults = false;
@@ -955,6 +1020,7 @@ void ReaderWindow::startSearchScan() {
 // This worker owns the partially built index. Changing the query discards only
 // its matches. Page extraction resumes where the preceding query left off.
 void ReaderWindow::searchLoop() {
+    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     std::vector<std::string> pages;
     std::vector<SearchPage> indexPages(count);
     std::unique_ptr<PdfDoc> doc;
@@ -984,14 +1050,15 @@ void ReaderWindow::searchLoop() {
         }
         auto stale = [&]() { return !alive->load() || token != searchToken.load(); };
         if (term.empty() || stale()) continue;
+        bool hasText=false;
         auto msg = std::make_unique<SearchDoneMsg>();
         auto send = [&](int scanned, bool done) {
-            msg->token = token; msg->scanned = scanned; msg->done = done;
+            msg->hasText=hasText; msg->token = token; msg->scanned = scanned; msg->done = done;
             if (!stale() && PostMessageW(hwnd, BM_SEARCH, 0, (LPARAM)msg.get())) msg.release();
             msg = std::make_unique<SearchDoneMsg>(); msg->start = scanned;
         };
         try {
-            if (file_stamp(pdf) != atOpen) throw std::runtime_error("原书已变化，请重新打开");
+            if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
             if (!loaded) {
                 if (auto cache = load_text_index(key, count)) { pages = std::move(*cache); saved = true; }
                 if (saved) std::fill(readyPage.begin(),readyPage.end(),true);
@@ -1005,12 +1072,14 @@ void ReaderWindow::searchLoop() {
             std::atomic<bool> stopOdd{false};
             bool oddDone = false;
             std::thread odd;
-            if (!saved && count > 32 && std::thread::hardware_concurrency() >= 4) {
+            if (!saved && count > 32 && std::thread::hardware_concurrency() >= 4 && !pressure.low()) {
                 odd = std::thread([&] {
+                    SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
                     try {
                         PdfDoc other; openWorker(other);
                         for (int i=1; i<count && !stale() && !stopOdd; i+=2) {
                             if (readyPage[i]) continue;
+                            if ((i&15)==1 && GetTickCount64()<deferSamplesUntil.load(std::memory_order_relaxed)) Sleep(1);
                             auto text = other.search_text(i);
                             { std::lock_guard lock(oddMutex);
                               pages[i] = std::move(text); readyPage[i] = true; }
@@ -1042,6 +1111,7 @@ void ReaderWindow::searchLoop() {
                     if (saved) std::string().swap(pages[i]);
                 }
                 std::vector<int> counts;
+                hasText |= !indexed.key.empty();
                 auto matches=indexed.find(term,scope,scope==SearchScope::Page?&counts:nullptr);
                 if (!matches.empty()) {
                     PageMatches row{i,indexed.text,std::move(matches),std::move(counts)};
@@ -1057,7 +1127,7 @@ void ReaderWindow::searchLoop() {
                 }
             }
             if (stale()) continue;
-            if (file_stamp(pdf) != atOpen) throw std::runtime_error("原书已变化，请重新打开");
+            if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
             msg->ok = true; send(count, true);
             doc.reset();
             if (!saved) {
@@ -1078,6 +1148,8 @@ void ReaderWindow::onSearchDone(std::unique_ptr<SearchDoneMsg> msg) {
         wantedHit=chosenHit=-1;
         say(u16("扫描中断: " + msg->err)); syncInputs(); invalidate(); return;
     }
+    noText=msg->done && !msg->hasText && scanned==count;
+    if (noText) say(L"此书没有可搜索的文字层，可框选图片");
     searchPages.resize(count);
     for (auto &p:msg->pages) {
         int page=p.page, base=(int)hits.size();
@@ -1329,6 +1401,7 @@ void ReaderWindow::showPanel(PanelKind k) {
     } else if (k == PanelKind::History) {
         openHistoryPanel();
     } else if (k == PanelKind::Notes) {
+        if (!noteFailures.empty()) { cancelTimer(TM_RETRY_NOTES); noteFailures.clear(); ensureLayers(); }
         refreshNotesPanel();
         panelInputMode = 4;
         panelInput.create(hwnd, 304, 15, false, C_FIELD, C_FG);
@@ -1348,6 +1421,7 @@ void ReaderWindow::showPanel(PanelKind k) {
     layoutInputs();
 }
 void ReaderWindow::hidePanel() {
+    ++filterSeq; cancelTimer(TM_FILTER); filterCache.reset();
     if (panel == PanelKind::None) return;
     if (panel == PanelKind::Results) {
         cancelTimer(TM_RESULTS_FOLLOW);
@@ -1363,6 +1437,10 @@ void ReaderWindow::hidePanel() {
     if (panelScrolling) { panelScrolling = false; if (GetCapture()==hwnd) ReleaseCapture(); }
     noteRows.clear();
     areaThumbs.clear();
+    if (panel==PanelKind::Notes) {
+        notesPanelItems.clear(); notesPanelTotal=notesPanelStart=0;
+        notesPanelLoaded=false;
+    }
     panel = PanelKind::None;
     if (panelInput.hwnd) panelInput.destroy();
     panelInputMode = 0;
@@ -1464,66 +1542,88 @@ void ReaderWindow::refreshSearchResultsPanel() {
 // and opening the panel still use their own start position.
 void ReaderWindow::reloadVisibleNotes() {
     if (panel != PanelKind::Notes) return;
-    double offset = notesPanelScroll;
-    auto anchor = notesPanelAnchor;
+    filterCache.reset();
     refreshNotesPanel(notesPanelStart);
-    if (!notesPanelError && notesPanelStart && notesPanelItems.empty())
-        refreshNotesPanel(std::max(0, notesPanelStart - 60));
-    notesPanelScroll = offset;
-    notesPanelAnchor = anchor;
     invalidate();
 }
 void ReaderWindow::refreshNotesPanel(int offset) {
-    noteRows.clear();
-    notesPanelError = false;
-    try {
-        NoteStore st(profile, key, count);
-        auto q=split_terms(notesPanelFilter);
-        bool filtered = !q.empty() || !notesPanelKindFilter.empty() || !notesPanelColorFilter.empty();
-        if (offset >= 0) notesPanelLoaded = false;
-        if (filtered) {
-            auto all = st.read_list();
-            std::vector<Note> rows;
-            for (auto &v : all) {
-                if (!notesPanelColorFilter.empty() && notesPanelColorFilter != v.color) continue;
-                std::wstring hay = lower_wide(u16(v.quote + " " + v.note));
-                if (!v.url.empty()) hay+=L" "+lower_wide(u16(v.url));
-                if (!std::all_of(q.begin(),q.end(),[&](const auto &t) {
-                    return hay.find(t)!=std::wstring::npos || std::to_wstring(v.first)==t || std::to_wstring(v.last)==t;
-                })) continue;
-                if (!notesPanelKindFilter.empty()) {
-                    const std::string &kf = notesPanelKindFilter;
-                    if (kf == "memo") { bool has = !trim_text(v.note).empty() || !v.photos.empty(); if (!has) continue; }
-                    else if (kf == "url") { if (v.url.empty()) continue; }
-                    else if (kf == "photos") { if (v.photos.empty()) continue; }
-                    else if (kf == "star") { if (!v.starred) continue; }
-                    else if (kf == "highlight") { if (v.kind != "highlight" && !v.filled) continue; }
-                    else if (kf != v.kind) continue;
+    const int seq=++filterSeq;
+    cancelTimer(TM_FILTER);
+    notesPanelLoaded=false;
+    const auto q=split_terms(notesPanelFilter);
+    auto kind=notesPanelKindFilter, color=notesPanelColorFilter;
+    bool filtered=!q.empty() || !kind.empty() || !color.empty();
+    double loc=position(y+(long long)(viewH*.32));
+    int pg=(int)loc+1, unit=(int)((loc-(int)loc)*10000);
+    if (!filterCache) filterCache=std::make_shared<FilterCache>();
+    auto submit=[this,seq,filtered,pg,unit,offset,q,kind,color,cache=filterCache,generation=noteGeneration]{
+        runBg(1,[=,this](PdfDoc &){
+            if (seq!=filterSeq || !alive->load()) return;
+            NearResult nr;
+            bool error=false;
+            try {
+                NoteStore st(profile,key,count);
+                if (!filtered) nr=offset<0 ? st.read_near(pg,unit) : st.read_batch(offset);
+                else {
+                    auto stamp=file_stamp(st.path);
+                    auto wal=file_stamp(st.path.wstring()+L"-wal");
+                    if (cache->generation!=generation || !stamp.changed || !stamp.same_revision(cache->stamp) ||
+                        !wal.same_revision(cache->wal)) {
+                        cache->generation=-1;
+                        cache->rows=st.read_list();
+                        cache->text.clear(); cache->text.reserve(cache->rows.size());
+                        for (auto &v:cache->rows)
+                            cache->text.emplace_back(lower_wide(u16(v.quote+" "+v.note+" "+v.url)));
+                        cache->stamp=stamp; cache->wal=wal; cache->generation=generation;
+                    }
+                    std::vector<size_t> matches;
+                    for (size_t idx=0;idx<cache->rows.size();++idx) {
+                        if ((idx&127)==0 && (seq!=filterSeq || !alive->load())) return;
+                        auto &v=cache->rows[idx];
+                        if (!color.empty() && color != v.color) continue;
+                        const auto &hay=cache->text[idx];
+                        if (!std::all_of(q.begin(),q.end(),[&](const auto &t) {
+                            return hay.find(t)!=std::wstring::npos || std::to_wstring(v.first)==t || std::to_wstring(v.last)==t;
+                        })) continue;
+                        if (!kind.empty()) {
+                            const std::string &kf = kind;
+                            if (kf == "memo") { bool has = !trim_text(v.note).empty() || !v.photos.empty(); if (!has) continue; }
+                            else if (kf == "url") { if (v.url.empty()) continue; }
+                            else if (kf == "photos") { if (v.photos.empty()) continue; }
+                            else if (kf == "star") { if (!v.starred) continue; }
+                            else if (kf == "highlight") { if (v.kind != "highlight" && !v.filled) continue; }
+                            else if (kf != v.kind) continue;
+                        }
+                        matches.push_back(idx);
+                    }
+                    nr.total=(int)matches.size();
+                    nr.start=std::clamp(offset,0,nr.total?((nr.total-1)/60)*60:0);
+                    for (int j=nr.start;j<std::min(nr.start+60,nr.total);++j)
+                        nr.items.push_back(cache->rows[matches[j]]);
                 }
-                rows.push_back(v);
-            }
-            notesPanelTotal = (int)rows.size();
-            notesPanelStart = std::clamp(offset, 0, notesPanelTotal);
-            notesPanelItems.clear();
-            for (int i = notesPanelStart; i < notesPanelTotal && i < notesPanelStart + 60; ++i) notesPanelItems.push_back(rows[i]);
-            notesPanelAnchor.clear();
-            panelScroll = 0;
-        } else {
-            double loc = position(y + (long long)(viewH * 0.32));
-            int pg = (int)loc + 1;
-            int unit = (int)((loc - (int)loc) * 10000.0);
-            NearResult nr = (offset < 0) ? st.read_near(pg, unit) : st.read_batch(offset);
-            notesPanelTotal = nr.total; notesPanelStart = nr.start; notesPanelItems = std::move(nr.items); notesPanelAnchor = nr.anchor;
-            panelScroll = 0;
-        }
-        notesPanelScroll = 0; centerPanelNote = !notesPanelAnchor.empty();
-        notesPanelLoaded = true;
-        notesPanelUndoCount = (int)undo.size();
-    } catch (const std::exception &e) {
-        notesPanelItems.clear(); notesPanelTotal = 0; notesPanelStart = 0; notesPanelLoaded = true;
-        notesPanelError = true;
-        notesPanelAnchor.clear(); centerPanelNote = false; notesPanelScroll = 0;
-    }
+            } catch (...) { error=true; }
+            if (seq!=filterSeq || !alive->load()) return;
+            auto fn=new std::function<void()>([this,seq,offset,error,nr=std::move(nr)]() mutable {
+                if (closed || seq!=filterSeq || panel!=PanelKind::Notes) return;
+                if (!error && offset>0 && nr.items.empty() && nr.total>0) {
+                    refreshNotesPanel(std::max(0,offset-60)); return;
+                }
+                bool keep=offset>=0 && offset==notesPanelStart;
+                noteRows.clear(); notesPanelError=error;
+                notesPanelTotal=nr.total; notesPanelStart=nr.start;
+                notesPanelItems=std::move(nr.items);
+                if (!keep) {
+                    notesPanelAnchor=nr.anchor; notesPanelScroll=0;
+                    panelScroll=0; centerPanelNote=!nr.anchor.empty();
+                }
+                notesPanelLoaded=true;
+                notesPanelUndoCount=(int)undo.size();
+                invalidate();
+            });
+            if (!PostMessageW(hwnd,BM_BG_TASK,0,(LPARAM)fn)) delete fn;
+        });
+    };
+    if (filtered && offset<0) later(TM_FILTER,32,std::move(submit)); else submit();
 }
 void ReaderWindow::openHistoryPanel() {
     historyState.stops.clear();
@@ -1628,7 +1728,7 @@ void ReaderWindow::toggleInk(bool on, bool feedback) {
 void ReaderWindow::addSelectionNote() {
     if (!selection.active || selection.parts.empty()) return;
     try {
-        if (file_stamp(pdf) != atOpen) throw std::runtime_error("原书已变化，请重新打开");
+        if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
         NoteStore st(profile, key, count);
         NotePayload p;
         p.kind = selection.kind; p.color = selection.color; p.quote = selection.quote; p.filled = selection.isArea() && selection.areaFilled; p.prefix = ""; p.suffix = "";
@@ -1652,7 +1752,7 @@ void ReaderWindow::addSelectionNote() {
 void ReaderWindow::deleteNote(const Note &n) {
     try {
         if (!msg_yesno(hwnd, n.photos.empty() ? L"删除这条批注？" : L"删除这条批注和它的配图？", L"删除批注", L"删除")) return;
-        if (file_stamp(pdf) != atOpen) throw std::runtime_error("原书已变化，请重新打开");
+        if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
         NoteStore st(profile, key, count);
         // save undo snapshot including raw images
         UndoEntry ue; ue.op = 2; ue.note = n; ue.rev = n.rev;
@@ -1668,7 +1768,7 @@ void ReaderWindow::deleteNote(const Note &n) {
 }
 void ReaderWindow::toggleStar(Note note) {
     try {
-        if (file_stamp(pdf)!=atOpen) throw std::runtime_error("原书已变化，请重新打开");
+        if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
         auto updated=store().edit_note(note.id,note.rev,note.kind,note.color,note.note,{},false,!note.starred);
         UndoEntry ue; ue.op=4; ue.note=note; ue.rev=updated.rev;
         undo.push_back(std::move(ue));
@@ -1691,7 +1791,7 @@ void ReaderWindow::toggleStar(Note note) {
 void ReaderWindow::undoNote() {
     if (undo.empty()) { say(L"本次阅读没有可以撤销的批注操作"); return; }
     try {
-        if (file_stamp(pdf) != atOpen) throw std::runtime_error("原书已变化，请重新打开");
+        if (!file_stamp(pdf).same_revision(atOpen)) throw std::runtime_error("原书已变化，请重新打开");
         NoteStore st(profile, key, count);
         const UndoEntry &ue = undo.back();
         std::string restoredRev;
@@ -1867,16 +1967,18 @@ void ReaderWindow::trim() {
     bb.release();
     { std::lock_guard lock(renderMu); trimRender=true; }
     renderCv.notify_all();
-    if (!originValid && searchThread.joinable()) {
+    if (searchThread.joinable()) {
+        // Retain the current ranked hits; the worker can rebuild its index on demand.
         // No active search. Keep a warm index across short task switches.
-        later(TM_TRIM,30000,[this]() {
-            if (!hidden || closed || originValid) return;
+        later(TM_TRIM,pressure.low()?100:30000,[this]() {
+            if (!hidden || closed || (originValid && !pressure.low())) return;
             { std::lock_guard lock(searchMu); trimIndex=true; }
             searchWake.notify_one();
         });
     }
     // In-flight requests still own their pending flags until their replies.
     layers.clear(); pageNotes.clear();
+    filterCache.reset();
     thumbsState.clear(); photoThumbs.clear(); areaThumbs.clear();
     runBg(1, [](PdfDoc &doc) { doc.empty_store(); });
 }
@@ -2052,7 +2154,7 @@ int run_reader(const fs::path &pdfIn, const std::wstring &visitId) {
         try { PdfDoc d; d.open(pdf); pc = d.count(); initialSizes = d.pages(); }
         catch (const std::exception &e) { msg_error(nullptr, u16(e.what()).c_str(), L"PDF 书架"); return 1; }
         key = sha256_file(pdf);
-        if (file_stamp(pdf) != st) { msg_error(nullptr, L"文件刚刚发生变化，请重新选择。", L"PDF 书架"); return 1; }
+        if (!file_stamp(pdf).same_revision(st)) { msg_error(nullptr, L"文件刚刚发生变化，请重新选择。", L"PDF 书架"); return 1; }
         remember_meta(pdf, st, key, pc);
         knownCount = pc;
     }
@@ -2074,14 +2176,14 @@ int run_reader(const fs::path &pdfIn, const std::wstring &visitId) {
                 initialSizes = doc.pages();
             }
             auto now=file_stamp(pdf);
-            if (now!=st || now.dev!=st.dev)
+            if (!now.same_revision(st))
                 throw std::runtime_error("原书已变化，请重新打开");
             rw.sizes=std::move(initialSizes);
             rw.count=(int)rw.sizes.size();
         }
         if (rw.count != knownCount) {
             rw.key = sha256_file(pdf);
-            if (file_stamp(pdf) != st) throw std::runtime_error("书籍已更新");
+            if (!file_stamp(pdf).same_revision(st)) throw std::runtime_error("书籍已更新");
             remember_meta(pdf, st, rw.key, rw.count);
         }
         rw.prefs = read_preferences(rw.key);
@@ -2089,6 +2191,8 @@ int run_reader(const fs::path &pdfIn, const std::wstring &visitId) {
         if (ld) { rw.labels = ld->labels; rw.labelsReady = true; }
         // resume position
         ResumeState rs = read_resume(rw.key, rw.count, rw.prefs.remember);
+        rw.resumeBusy=rs.busy;
+        if (rs.busy) rw.waitingStamp=file_stamp(position_path(rw.key));
         rw.initialPos = rs.position;
         rw.expectedExists = rs.expected_exists; rw.expectedRaw = rs.expected;
         if (!rs.warning.empty()) rw.say(u16(rs.warning));

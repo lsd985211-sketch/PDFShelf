@@ -264,7 +264,7 @@ void ReaderWindow::previewLoop() {
             m->key=req.bands[0].page; m->generation=(int)req.seq;
             try {
                 Raster raster;
-                if (file_stamp(pdf)==atOpen && engine.render(pdf,count,req,raster)) {
+                if (file_stamp(pdf).same_revision(atOpen) && engine.render(pdf,count,req,raster)) {
                     m->img.w=raster.w; m->img.h=raster.h; m->img.px=std::move(raster.px);
                 }
             } catch (...) {}
@@ -281,7 +281,7 @@ void ReaderWindow::previewLoop() {
                 req.y-=std::max(0,req.span.delta);
                 req.bands=std::move(req.spanBands);
             }
-            if (file_stamp(pdf) == atOpen && engine.render(pdf, count, req, *raster)) {
+            if (file_stamp(pdf).same_revision(atOpen) && engine.render(pdf, count, req, *raster)) {
                 auto cost = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                 if (!renderStop && alive->load()) {
                     auto *fm = new FrameMsg();

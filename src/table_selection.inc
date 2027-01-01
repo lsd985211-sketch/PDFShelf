@@ -125,7 +125,7 @@ static void mark(std::vector<PdfLine> &lines, fz_stext_page *page, double w, dou
         size_t j=i;
         for (;j<rows.size();++j) {
             const auto &row=rows[j];
-            if (row.cells.size()!=head.cells.size() || (j>i && row.y-rows[j-1].y>2.6*head.h)) break;
+            if (row.cells.size()!=head.cells.size() || (j>i && row.y-rows[j-1].y>(head.cells.size()>=3 ? 3.15 : 2.6)*head.h)) break;
             bool match=true;
             int numbers=0;
             for (size_t k=0;k<row.cells.size();++k) {
@@ -138,7 +138,17 @@ static void mark(std::vector<PdfLine> &lines, fz_stext_page *page, double w, dou
             if (!match) break;
             numeric+=numbers>=2;
         }
-        if (j-i<3 || (!caption && numeric<2)) continue;
+        if (j-i<(caption && head.cells.size()>=3 ? 2u : 3u) || (!caption && numeric<2)) continue;
+        // With no caption, a series of titles followed by years and prices
+        // is too ambiguous. Require compact labels for widely spaced rows.
+        if (!caption && (rows[j-1].y-head.y)/(j-i-1)>2.6*head.h) {
+            bool prose=false;
+            for (size_t k=i;k<j;++k) {
+                auto first=rows[k].cells.front();
+                if ((first->r-first->x)*w>6*head.h) prose=true;
+            }
+            if (prose) continue;
+        }
         ++id;
         for (size_t n=i-caption;n<j;++n) for (auto c:rows[n].cells) c->table=id;
         i=j-1;

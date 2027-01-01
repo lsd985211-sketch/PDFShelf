@@ -64,6 +64,7 @@ public:
     void commit();
     void rollback();
     void backup_to(const std::filesystem::path &dest);
+    void busy_timeout(int ms);
     sqlite3 *raw() { return db; }
     std::string err();
 };

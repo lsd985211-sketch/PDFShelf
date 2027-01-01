@@ -60,6 +60,9 @@ struct Stamp {
     bool operator==(const Stamp &o) const {
         return ino == o.ino && size == o.size && mtime_ns == o.mtime_ns;
     }
+    bool same_revision(const Stamp &o) const {
+        return *this==o && dev==o.dev && changed==o.changed;
+    }
     bool operator!=(const Stamp &o) const { return !(*this == o); }
     std::string text() const;
 };
@@ -124,6 +127,7 @@ bool read_shortcut(const fs::path &lnk, std::wstring &target, std::wstring &args
                    std::wstring &icon, int &icon_index);
 bool write_shortcut(const fs::path &lnk, const std::wstring &target, const std::wstring &args,
                     const std::wstring &cwd, const std::wstring &icon, const std::wstring &desc);
+void shell_notify_created(const fs::path &path);
 void shell_notify_update(const fs::path &path);
 bool recycle_file(const fs::path &path);
 void reveal_in_explorer(const fs::path &path);
@@ -134,4 +138,4 @@ std::wstring exe_dir();
 std::wstring system_default_path();
 std::string file_version_of(const fs::path &path); // "a.b.c.d" or empty
 
-fs::path desktop_dir();
+fs::path desktop_dir(bool requireKnownFolder = false);

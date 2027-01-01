@@ -59,6 +59,7 @@ void Db::open(const std::filesystem::path &path, bool readOnly, bool create) {
     sqlx::A.busy_timeout(db, 3000);
     sqlx::A.exec(db, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr);
 }
+void Db::busy_timeout(int ms) { sqlx::A.busy_timeout(db,ms); }
 void Db::close() {
     if (db) {
         if (sqlx::A.close_v2) sqlx::A.close_v2(db);

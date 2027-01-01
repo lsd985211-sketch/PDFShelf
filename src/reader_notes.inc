@@ -438,7 +438,7 @@ void ReaderWindow::editNoteDraft(const Note &n, bool isNew, const SelectionState
     }
     p.save = [this, isNew, n, sel](const NoteDraft &d, std::string &err) -> bool {
         try {
-            if (file_stamp(pdf) != atOpen) { err = "原书已变化，请重新打开"; return false; }
+            if (!file_stamp(pdf).same_revision(atOpen)) { err = "原书已变化，请重新打开"; return false; }
             NoteStore st = store();
             if (isNew) {
                 NotePayload np;
@@ -860,7 +860,7 @@ void ReaderWindow::startExport(const std::string &ext) {
         exportThread = std::thread([this, h, snap, pdfCopy, destCopy, labelsCopy, area, cancel, stamp, ext]() {
             ExportResult res; std::string err;
             bool ok = export_notes(snap, pdfCopy, destCopy, labelsCopy, area,
-                                   [cancel, stamp, pdfCopy]() { return !cancel->load() && file_stamp(pdfCopy) == stamp; },
+                                   [cancel, stamp, pdfCopy]() { return !cancel->load() && file_stamp(pdfCopy).same_revision(stamp); },
                                    [cancel]() { return cancel->load(); }, res, err);
             auto fn = new std::function<void()>([this, ok, res, err, destCopy]() {
                 exporting = false;

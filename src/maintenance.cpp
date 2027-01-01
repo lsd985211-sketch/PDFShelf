@@ -15,7 +15,7 @@
 #include "pdf.h"
 
 namespace maintenance {
-const char *VERSION = "2.3.8";
+const char *VERSION = "2.4.0";
 
 static bool personal(const std::string &n) {
     static const std::regex re(
@@ -24,6 +24,21 @@ static bool personal(const std::string &n) {
 }
 bool is_personal_file(const std::string &name) { return personal(name); }
 
+// Keep SQLite paths short. Use an exclusive scratch directory and publish
+// only a closed, consistent database. No active database is copied directly.
+struct CheckDir {
+    fs::path path=fs::temp_directory_path()/to_wide("ph-"+random_hex(8));
+    CheckDir() {
+        if (!CreateDirectoryW(path.c_str(),nullptr)) throw std::runtime_error("无法创建备份核验目录");
+    }
+    ~CheckDir() { std::error_code ec; fs::remove_all(path,ec); }
+};
+static fs::path extended(const fs::path &p) {
+    auto s=p.native();
+    if (s.size()<240 || !p.is_absolute() || s.starts_with(L"\\\\?\\")) return p;
+    if (s.starts_with(L"\\\\")) return L"\\\\?\\UNC\\"+s.substr(2);
+    return L"\\\\?\\"+s;
+}
 std::map<std::string, BackupEntry> snapshot(const fs::path &profile, const fs::path &dest) {
     if (dir_exists(dest)) throw std::runtime_error("备份目录已存在");
     ensure_dir(dest);
@@ -32,17 +47,21 @@ std::map<std::string, BackupEntry> snapshot(const fs::path &profile, const fs::p
         if (is_reparse(f) || !file_exists(f)) continue;
         std::string name = utf8(f.filename());
         if (!personal(name)) continue;
-        fs::path copy = dest / f.filename();
+        fs::path copy = extended(dest / f.filename());
         BackupEntry entry;
         if (f.extension() == L".sqlite3") {
             Db db(f, true, false);
-            db.backup_to(copy);
-            { Db out(copy, true, false); Stmt q(out, "pragma integrity_check"); if (!q.step() || q.text(0) != "ok") throw std::runtime_error("批注库损坏"); }
+            CheckDir scratch;
+            auto image=scratch.path/L"b.db";
+            db.backup_to(image);
+            if (!CopyFileW(image.c_str(),copy.c_str(),TRUE) || sha256_file(image)!=sha256_file(copy))
+                throw std::runtime_error("无法写入批注备份 "+utf8(copy));
+            { Db out(image, true, false); Stmt q(out, "pragma integrity_check"); if (!q.step() || q.text(0) != "ok") throw std::runtime_error("批注库损坏"); }
             std::string key = name.substr(15, 64);
-            { Db out(copy, true, false); Stmt q(out, "select book from identity"); if (!q.step() || q.text(0) != key) throw std::runtime_error("批注书籍标识异常"); Stmt c(out, "select count(*) from notes"); entry.notes = c.step() ? c.integer(0) : 0; entry.hasNotes = true; }
+            { Db out(image, true, false); Stmt q(out, "select book from identity"); if (!q.step() || q.text(0) != key) throw std::runtime_error("批注书籍标识异常"); Stmt c(out, "select count(*) from notes"); entry.notes = c.step() ? c.integer(0) : 0; entry.hasNotes = true; }
         } else {
             std::string raw;
-            if (!read_file(f, raw)) throw std::runtime_error("无法读取文件");
+            if (!read_file(f, raw)) throw std::runtime_error("无法读取文件 "+name+"，请解除占用后重试");
             write_file(copy, raw);
             if (sha256_file(f) != sha256_file(copy)) throw std::runtime_error("备份期间数据发生变化");
         }
@@ -63,6 +82,49 @@ std::map<std::string, BackupEntry> snapshot(const fs::path &profile, const fs::p
     return files;
 }
 
+static std::string primary_name(const std::string &name) {
+    return name.ends_with(".bak") ? name.substr(0,name.size()-4)+".json" : name;
+}
+static void validate_record(const std::string &name,const std::string &raw) {
+    if (name.size() > 8 && name.substr(name.size() - 8) == ".sqlite3") {
+        std::string key = name.substr(15, 64);
+        CheckDir scratch;
+        auto image=scratch.path/L"v.db";
+        write_file(image,raw);
+        Db db(image, true, false);
+        Stmt q(db, "pragma integrity_check");
+        if (!q.step() || q.text(0) != "ok") throw std::runtime_error("批注库损坏");
+        Stmt fk(db,"pragma foreign_key_check"); if (fk.step()) throw std::runtime_error("批注关联异常");
+        Stmt iq(db, "select book from identity");
+        if (!iq.step() || iq.text(0) != key) throw std::runtime_error("书籍标识异常");
+        Stmt tq(db, "SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view')");
+        if (tq.step()) throw std::runtime_error("批注库结构异常");
+        // validate notes via snapshot-style checks
+        NoteStore st(scratch.path, key, 1000000); st.path=image;
+        for (auto &n : st.snapshot()) {
+            if (!note_valid_kind(n.kind) || !note_valid_color(n.color) || n.parts.empty()) throw std::runtime_error("批注库内容异常");
+            for (auto &p : n.parts) for (auto &b : p.boxes) if (!(b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 && b[2] > b[0] && b[3] > b[1])) throw std::runtime_error("批注库内容异常");
+            for (auto &ph : n.photos) { auto pr = NoteStore::photo_data(st.path, n.id, ph.hash, false); if (sha256_hex(pr.second) != ph.hash) throw std::runtime_error("配图损坏"); }
+        }
+    } else if (name.size() >= 5 && name.substr(name.size() - 5) == ".json") {
+        J data = J::parse(raw);
+        if (name == "shelf-v1.json") {
+            if (!data.isArr()) throw std::runtime_error("书架记录无效");
+            for (auto &v : data.a) if (!v.isStr() || !to_path(v.s).is_absolute()) throw std::runtime_error("书架记录无效");
+        } else if (name.rfind("marks-", 0) == 0) {
+            if (!data.isArr()) throw std::runtime_error("书签记录无效");
+            std::string key = name.substr(9, 64);
+            for (auto &m : data.a) if (m.at("book").str() != key || !m.at("id").isStr() || !m.at("name").isStr() || !m.at("p").isNum() || !m.at("z").isInt() || !m.at("u").isNum()) throw std::runtime_error("书签记录无效");
+        } else if (!data.isObj()) {
+            throw std::runtime_error("数据格式无效");
+        } else if (name.rfind("position-", 0) == 0) {
+            if (data.at("book").str() != name.substr(12, 64) || data.at("version").integer() != 2 || !data.at("position").isNum() || data.at("position").num(-1)<0) throw std::runtime_error("进度无效");
+        }
+    } else if (name.size() >= 4 && (name.substr(name.size() - 4) == ".jpg" || name.substr(name.size() - 4) == ".png")) {
+        Img im;
+        if (!wic_decode_first(raw, im)) throw std::runtime_error("图片损坏");
+    } else throw std::runtime_error("不支持的备份类型");
+}
 std::map<std::string, BackupEntry> preview(const fs::path &dest) {
     std::string raw;
     if (!read_file(dest / L"manifest.json", raw)) throw std::runtime_error("找不到备份清单");
@@ -73,10 +135,12 @@ std::map<std::string, BackupEntry> preview(const fs::path &dest) {
     if (!fj || !fj->isObj()) throw std::runtime_error("备份清单无效");
     for (auto &kv : fj->o) {
         if (!personal(kv.first)) throw std::runtime_error("备份清单包含未知文件");
-        fs::path p = dest / to_wide(kv.first);
+        fs::path p = extended(dest / to_wide(kv.first));
         if (is_reparse(p) || !file_exists(p)) throw std::runtime_error("备份不完整");
         std::string expect = kv.second.at("sha256").str();
         if (sha256_file(p) != expect) throw std::runtime_error("备份不完整");
+        try { validate_record(primary_name(kv.first),read_text(p)); }
+        catch (const std::exception &err) { throw std::runtime_error("无法恢复 "+kv.first+"："+err.what()); }
         BackupEntry e; e.sha256 = expect;
         if (const J *n = kv.second.get("notes"); n && n->isNum()) { e.notes = (int)n->num(); e.hasNotes = true; }
         out[kv.first] = e;
@@ -87,57 +151,32 @@ std::map<std::string, BackupEntry> preview(const fs::path &dest) {
 int recover_missing(const fs::path &profile, const fs::path &source, const std::map<std::string, BackupEntry> &files) {
     ensure_dir(profile);
     fs::path stage = profile / to_wide("restore-" + random_hex(8));
-    ensure_dir(stage);
+    if (!CreateDirectoryW(stage.c_str(),nullptr)) throw std::runtime_error("无法创建恢复临时目录");
     std::vector<fs::path> added;
     try {
         for (auto &kv : files) {
-            const std::string &name = kv.first;
-            if (!personal(name) || name.size() > 6 && name.substr(name.size() - 4) == ".bak") continue;
-            if (file_exists(profile / to_wide(name))) continue;
-            if (!file_exists(source / to_wide(name))) throw std::runtime_error("备份文件缺失");
+            const auto name=primary_name(kv.first);
+            if (!personal(kv.first)) throw std::runtime_error("备份清单无效");
+            if (name!=kv.first && files.count(name)) continue;
+            auto target=profile/to_wide(name);
+            if (is_reparse(target) || dir_exists(target)) throw std::runtime_error("恢复目标冲突，未写入："+name);
+            if (file_exists(target)) continue;
+            auto src=extended(source/to_wide(kv.first));
+            if (!file_exists(src) || is_reparse(src)) throw std::runtime_error("备份文件缺失");
             std::string raw;
-            if (!read_file(source / to_wide(name), raw)) throw std::runtime_error("读取备份失败");
+            if (!read_file(src, raw)) throw std::runtime_error("读取备份失败");
             write_file(stage / to_wide(name), raw);
             if (sha256_hex(raw) != kv.second.sha256) throw std::runtime_error("文件已变化，请重新预览");
-            if (name.size() > 8 && name.substr(name.size() - 8) == ".sqlite3") {
-                std::string key = name.substr(15, 64);
-                Db db(stage / to_wide(name), true, false);
-                Stmt q(db, "pragma integrity_check");
-                if (!q.step() || q.text(0) != "ok") throw std::runtime_error("批注库损坏");
-                Stmt iq(db, "select book from identity");
-                if (!iq.step() || iq.text(0) != key) throw std::runtime_error("书籍标识异常");
-                Stmt tq(db, "SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view')");
-                if (tq.step()) throw std::runtime_error("批注库结构异常");
-                // validate notes via snapshot-style checks
-                NoteStore st(stage, key, 1000000);
-                for (auto &n : st.snapshot()) {
-                    if (!note_valid_kind(n.kind) || !note_valid_color(n.color) || n.parts.empty()) throw std::runtime_error("批注库内容异常");
-                    for (auto &p : n.parts) for (auto &b : p.boxes) if (!(b[0] >= 0 && b[1] >= 0 && b[2] <= 1 && b[3] <= 1 && b[2] > b[0] && b[3] > b[1])) throw std::runtime_error("批注库内容异常");
-                    for (auto &ph : n.photos) { auto pr = NoteStore::photo_data(st.path, n.id, ph.hash, false); if (sha256_hex(pr.second) != ph.hash) throw std::runtime_error("配图损坏"); }
-                }
-            } else if (name.size() >= 5 && name.substr(name.size() - 5) == ".json") {
-                J data = J::parse(raw);
-                if (name == "shelf-v1.json") {
-                    if (!data.isArr()) throw std::runtime_error("书架记录无效");
-                    for (auto &v : data.a) if (!v.isStr() || !to_path(v.s).is_absolute()) throw std::runtime_error("书架记录无效");
-                } else if (name.rfind("marks-", 0) == 0) {
-                    if (!data.isArr()) throw std::runtime_error("书签记录无效");
-                    std::string key = name.substr(9, 64);
-                    for (auto &m : data.a) if (m.at("book").str() != key) throw std::runtime_error("书签记录无效");
-                } else if (!data.isObj()) {
-                    throw std::runtime_error("数据格式无效");
-                } else if (name.rfind("position-", 0) == 0) {
-                    if (data.at("book").str() != name.substr(12, 64) || data.at("version").integer() != 2) throw std::runtime_error("进度无效");
-                }
-            } else if (name.size() >= 4 && (name.substr(name.size() - 4) == ".jpg" || name.substr(name.size() - 4) == ".png")) {
-                Img im;
-                if (!wic_decode_first(raw, im)) throw std::runtime_error("图片损坏");
-            } else continue;
+            validate_record(name,raw);
             added.push_back(stage / to_wide(name));
         }
         int restored = 0;
         for (auto &p : added) {
-            if (MoveFileExW(p.c_str(), (profile / p.filename()).c_str(), 0)) ++restored;
+            auto target=profile/p.filename();
+            auto hash=sha256_file(p);
+            if (!MoveFileExW(p.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH) || sha256_file(target)!=hash)
+                throw std::runtime_error("已核实补回 "+std::to_string(restored)+" 项，未完成："+utf8(p.filename())+"。请排除占用后重试，已存在的文件会跳过。");
+            ++restored;
         }
         std::error_code ec; fs::remove_all(stage, ec);
         return restored;
@@ -185,9 +224,8 @@ static bool same_path(const fs::path &a, const fs::path &b) {
     return same;
 }
 static fs::path real_desktop() {
-    wchar_t buf[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, buf))) return fs::path(buf);
-    return {};
+    try { return desktop_dir(true); }
+    catch (...) { return {}; }
 }
 
 struct InventoryItem {
@@ -265,8 +303,21 @@ static int blocked(const fs::path &staged, int code, const std::string &msg) {
     return code;
 }
 static int check_files(const fs::path &app, const fs::path &staged) {
-    for (const wchar_t *name : {L"PdfShelf.exe", L"PdfWindow.exe"}) {
-        fs::path exe = app / name;
+    std::set<fs::path> targets{L"PdfShelf.exe",L"PdfWindow.exe",L"release.json"};
+    for (auto &dir:{staged,app}) {
+        if (!file_exists(dir/L"release.json")) continue;
+        J manifest=J::parse(read_text(dir/L"release.json"));
+        for (auto &[name,value]:manifest.at("files").o) {
+            fs::path rel=to_wide(name);
+            if (rel.has_root_path() || rel.empty() || rel.lexically_normal()!=rel)
+                return blocked(staged,24,"安装清单路径无效");
+            for (const auto &part:rel) if (part==L"..") return blocked(staged,24,"安装清单路径无效");
+            targets.insert(rel);
+        }
+    }
+    for (const auto &name:targets) {
+        fs::path exe=app/name;
+        if (dir_exists(exe) || is_reparse(exe)) return blocked(staged,24,"安装文件冲突："+utf8(name));
         if (!file_exists(exe)) continue;
         HANDLE h = CreateFileW(exe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) {
@@ -328,10 +379,22 @@ static int close_confirmed(const fs::path &app, const fs::path &staged, const st
 }
 static int prepare_backup(const fs::path &app, const fs::path &profile, const fs::path &staged) {
     try {
+        auto folderSize=[](const fs::path &folder) {
+            uintmax_t bytes=0;
+            if (dir_exists(folder)) for (auto &f:fs::recursive_directory_iterator(folder))
+                if (!is_reparse(f.path()) && f.is_regular_file()) bytes+=f.file_size();
+            return bytes;
+        };
+        uintmax_t payload=folderSize(staged), backup=folderSize(app);
+        for (auto &p:list_dir(profile)) if (personal(utf8(p.filename())) && file_exists(p)) backup+=fs::file_size(p);
+        if (fs::space(profile).available<backup+payload+8*1024*1024 ||
+            (dir_exists(app) && fs::space(app).available<payload))
+            return blocked(staged,25,"升级需要为原程序、阅读数据和新版本预留空间，请清理后重试。");
         fs::path updates = profile / L"updates";
         ensure_dir(updates);
         fs::path root = updates / to_wide("before-" + time_text("%Y%m%d-%H%M%S") + "-" + random_hex(4));
         ensure_dir(root);
+        if (!dir_exists(root)) throw std::runtime_error("无法创建快照目录 "+utf8(root));
         snapshot(profile, root / L"data");
         preview(root / L"data");
         J files = J::obj();
@@ -382,8 +445,8 @@ static int prepare_backup(const fs::path &app, const fs::path &profile, const fs
         atomic_write(updates / L"prepared.json", prepared.dump(2, false), true);
         (void)count;
         return 0;
-    } catch (const std::exception &) {
-        return blocked(staged, 25, "旧程序或阅读数据备份未通过校验，请检查磁盘空间、写入权限及批注库。");
+    } catch (const std::exception &error) {
+        return blocked(staged, 25, std::string("升级前备份失败，原程序未覆盖。")+error.what());
     }
 }
 static bool valid_backup_folder(const std::string &name) {
@@ -672,7 +735,27 @@ int preflight(const fs::path &app, const fs::path &staged, bool close) {
         }
         int cf = check_files(app, staged);
         if (cf) return cf;
-        int pr = prepare_backup(app, profile_dir(), staged);
+        auto profile=profile_dir();
+        ensure_dir(profile);
+        std::string prior;
+        if (read_prepared(profile,app,prior) && file_exists(app/L"release.json")) {
+            fs::path root=profile/L"updates"/to_wide(prior);
+            J old=J::parse(read_text(root/L"manifest.json"));
+            bool unchanged=true;
+            for (auto &[rel,hash]:old.at("files").o) {
+                fs::path name=to_wide(rel);
+                if (name.has_root_path() || name.empty() || name.lexically_normal()!=name || *name.begin()==L"..")
+                    return blocked(staged,25,"升级快照的路径无效");
+                if (sha256_file(root/L"app"/name)!=hash.str()) return blocked(staged,25,"升级快照不完整，请先核对备份");
+                if (!file_exists(app/name) || sha256_file(app/name)!=hash.str()) unchanged=false;
+            }
+            if (!unchanged && verify_release(app)!=0) {
+                preview(root/L"data");
+                remove_file(staged/L"preflight.txt");
+                return 0; // resume installation, never snapshot a partially replaced app
+            }
+        }
+        int pr = prepare_backup(app, profile, staged);
         if (pr == 0) remove_file(staged / L"preflight.txt");
         return pr;
     } catch (const std::exception &) {

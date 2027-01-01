@@ -72,6 +72,10 @@ static bool is_space_cp(int c) {
 static void nfkc_map(int cp, std::vector<int> &out) {
     if (cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0; // fullwidth ASCII
     if (cp == 0x3000 || cp == 0xa0) { out.push_back(' '); return; }
+    if (cp==0x2010 || cp==0x2011) cp=0x2d;
+    if (cp==0xb5) cp=0x3bc;
+    if (cp>=0x391 && cp<=0x3ab && cp!=0x3a2) cp+=32;
+    if (cp==0x3c2) cp=0x3c3;
     switch (cp) {
         case 0x2070: out.push_back('0'); return;
         case 0x00b9: out.push_back('1'); return;
@@ -102,33 +106,40 @@ static void nfkc_map(int cp, std::vector<int> &out) {
     if (cp >= 0xc0 && cp <= 0xde && cp != 0xd7) { out.push_back(cp + 32); return; }
     out.push_back(cp);
 }
-static std::string norm_impl(const std::string &text, bool keyword_mode) {
-    auto cps = pdf_utf32(text);
-    std::vector<int> out;
-    std::vector<int> m;
-    for (int cp : cps) {
-        m.clear();
-        nfkc_map(cp, m);
-        for (int x : m) {
-            if (is_space_cp(x)) continue;
-            if (x == 0x2212) x = '-';
-            if (x >= 0x41 && x <= 0x5a) x += 32;
-            out.push_back(x);
+// One transformation for queries and page text. Each output code unit maps
+// to its original UTF-16 offset, including extra carets inserted for exponents.
+static void search_key(const std::wstring &text,std::wstring &key,std::vector<int> *source) {
+    std::vector<int> mapped;
+    key.reserve(text.size());
+    if (source) source->reserve(text.size());
+    bool raised=false;
+    for (int i=0;i<(int)text.size();++i) {
+        int c=text[i];
+        if (c=='\n' && source) {
+            key+=L'\n'; source->push_back(i); raised=false; continue;
         }
-    }
-    if (keyword_mode) {
-        std::vector<int> k;
-        for (size_t i = 0; i < out.size(); ++i) {
-            if (out[i] == '^' && !k.empty() && k.back() >= '0' && k.back() <= '9') {
-                size_t j = i + 1;
-                if (j < out.size() && (out[j] == '+' || out[j] == '-')) ++j;
-                if (j < out.size() && out[j] >= '0' && out[j] <= '9') continue; // drop caret
+        bool super=c==0xb9 || c==0xb2 || c==0xb3 || c==0x2070 || (c>=0x2074 && c<=0x207b);
+        if (super && !raised && !key.empty() && key.back()!=L'^' && key.back()!=L'\n') {
+            key+=L'^'; if (source) source->push_back(i);
+        }
+        raised=super;
+        if (c>=0x300 && c<=0x36f && !key.empty()) {
+            wchar_t pair[]={key.back(),(wchar_t)c}, merged[4];
+            if (FoldStringW(MAP_PRECOMPOSED,pair,2,merged,4)==1) {
+                key.back()=merged[0]; continue;
             }
-            k.push_back(out[i]);
         }
-        out.swap(k);
+        mapped.clear(); nfkc_map(c,mapped);
+        for (int cp:mapped) if (!is_space_cp(cp)) {
+            key+=wchar_t(cp==0x2212?'-':cp);
+            if (source) source->push_back(i);
+        }
     }
-    return pdf_utf8(out);
+}
+static std::string norm_impl(const std::string &text, bool) {
+    std::wstring key;
+    search_key(to_wide(text),key,nullptr);
+    return to_utf8(key);
 }
 std::string pdf_norm_text(const std::string &text) { return norm_impl(text, false); }
 std::string pdf_keyword(const std::string &text) { return norm_impl(text, true); }
@@ -793,6 +804,13 @@ std::string PdfDoc::search_text(int page,std::vector<std::array<double,4>> *geom
                 float h=std::max(1.f,a.y1-a.y0);
                 bool separate=b.y0-a.y1>h*.85 || b.y1<a.y0-h || b.x0>a.x1+h ||
                     (std::abs(b.y0-a.y0)>h*.5 && (b.y1-b.y0>h*1.35 || b.y1-b.y0<h*.72));
+                // Drop a discretionary hyphen only at a natural wrapped line.
+                if (!separate && last=='-' && raw.size()>1 && raw.back()=='-' &&
+                    raw[raw.size()-2]>='a' && raw[raw.size()-2]<='z' &&
+                    ln->first_char->c>='a' && ln->first_char->c<='z' && b.y0>a.y0+h*.45) {
+                    raw.pop_back();
+                    if (geometry) geometry->pop_back();
+                }
                 if (separate || (latin(last) && latin(ln->first_char->c))) {
                     raw+=separate?'\n':' ';
                     if (geometry) geometry->push_back({});
@@ -851,13 +869,8 @@ static bool sentence_stop(const std::wstring &s,int i) {
 void SearchPage::prepare(const std::string &raw) {
     text=to_wide(raw);
     key.clear(); source.clear(); ends.clear();
-    std::vector<int> mapped;
+    search_key(text,key,&source);
     for (int i=0;i<(int)text.size();++i) {
-        mapped.clear(); nfkc_map(text[i],mapped);
-        for (int cp:mapped) if (!is_space_cp(cp)) {
-            key+=wchar_t(cp==0x2212?'-':cp);
-            source.push_back(i);
-        }
         if ((ends.empty() || i>=ends.back()) && sentence_stop(text,i)) {
             int b=i+1;
             while (b<(int)text.size() && wcschr(L"。！？!?….”’」』）》】\"'",text[b])) ++b;
@@ -877,7 +890,9 @@ std::vector<SearchSentence> SearchPage::find(const SearchTerms &terms,SearchScop
         const auto &t=terms[k];
         if (t.empty()) return {};
         for (size_t i=0;(i=key.find(t,i))!=std::wstring::npos;i+=t.size()) {
-            found.push_back({source[i],source[i+t.size()-1]+1,k});
+            int end=source[i+t.size()-1]+1;
+            while (end<(int)text.size() && text[end]>=0x300 && text[end]<=0x36f) ++end;
+            found.push_back({source[i],end,k});
             if (counts) ++(*counts)[k];
         }
     }

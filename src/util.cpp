@@ -1,9 +1,9 @@
 #include <windows.h>
-#include <shlobj.h>
 #include "util.h"
 #include <bcrypt.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <shlwapi.h>
 #include <shellapi.h>
 #include <objbase.h>
 #include <cwctype>
@@ -203,7 +203,13 @@ std::string sha256_file(const fs::path &path) {
     Sha256 s;
     std::vector<unsigned char> buf(1 << 20);
     DWORD n = 0;
-    while (ReadFile(h, buf.data(), (DWORD)buf.size(), &n, nullptr) && n) s.update(buf.data(), n);
+    for (;;) {
+        if (!ReadFile(h, buf.data(), (DWORD)buf.size(), &n, nullptr)) {
+            CloseHandle(h); throw std::runtime_error("文件校验中断："+utf8(path));
+        }
+        if (!n) break;
+        s.update(buf.data(), n);
+    }
     CloseHandle(h);
     return s.finish();
 }
@@ -282,7 +288,7 @@ void atomic_write(const fs::path &path, const std::string &data, bool do_fsync, 
         if (!WriteFile(h, data.data() + off, (DWORD)std::min<size_t>(data.size() - off, 1u << 24), &n, nullptr) || !n) { ok = false; break; }
         off += n;
     }
-    if (ok && do_fsync) FlushFileBuffers(h);
+    if (ok && do_fsync) ok=FlushFileBuffers(h)!=FALSE;
     CloseHandle(h);
     if (!ok) { DeleteFileW(tmp.c_str()); throw std::runtime_error("写入临时文件失败: " + utf8(path)); }
     const int delays[3] = {0, 45, 120};
@@ -580,12 +586,19 @@ bool read_shortcut(const fs::path &lnk, std::wstring &target, std::wstring &args
     bool ok = false;
     if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&file))) {
         if (SUCCEEDED(file->Load(lnk.c_str(), STGM_READ))) {
-            wchar_t buf[32768];
-            if (SUCCEEDED(link->GetPath(buf, 32768, nullptr, SLGP_RAWPATH))) target = buf;
-            if (SUCCEEDED(link->GetArguments(buf, 32768))) args = buf;
-            if (SUCCEEDED(link->GetWorkingDirectory(buf, 32768))) wcwd = buf;
-            if (SUCCEEDED(link->GetIconLocation(buf, 32768, &icon_index))) icon = buf;
-            ok = true;
+            wchar_t buf[32768] = {};
+            if (SUCCEEDED(link->GetPath(buf, 32768, nullptr, SLGP_RAWPATH)) && *buf) {
+                target = buf;
+                *buf = 0;
+                if (SUCCEEDED(link->GetArguments(buf, 32768))) {
+                    args = buf;
+                    *buf = 0;
+                    if (SUCCEEDED(link->GetWorkingDirectory(buf, 32768))) wcwd = buf;
+                    *buf = 0;
+                    if (SUCCEEDED(link->GetIconLocation(buf, 32768, &icon_index))) icon = buf;
+                    ok = true;
+                }
+            }
         }
         file->Release();
     }
@@ -597,18 +610,30 @@ bool write_shortcut(const fs::path &lnk, const std::wstring &target, const std::
     IShellLinkW *link = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, (void **)&link))) return false;
     bool ok = false;
-    link->SetPath(target.c_str());
-    link->SetArguments(args.c_str());
-    link->SetWorkingDirectory(cwd.c_str());
-    link->SetIconLocation(icon.c_str(), 0);
-    link->SetDescription(desc.c_str());
-    IPersistFile *file = nullptr;
-    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&file))) {
-        ok = SUCCEEDED(file->Save(lnk.c_str(), TRUE));
-        file->Release();
+    // IPersistFile::Save would notify Explorer of a temporary .lnk. Serialize
+    // privately instead. The caller publishes just the committed name.
+    IPersistStream *persist = nullptr;
+    if (SUCCEEDED(link->SetPath(target.c_str())) &&
+        SUCCEEDED(link->SetArguments(args.c_str())) &&
+        SUCCEEDED(link->SetWorkingDirectory(cwd.c_str())) &&
+        SUCCEEDED(link->SetIconLocation(icon.c_str(), 0)) &&
+        SUCCEEDED(link->SetDescription(desc.c_str())) &&
+        SUCCEEDED(link->QueryInterface(IID_IPersistStream, (void **)&persist))) {
+        IStream *stream = nullptr;
+        DWORD mode = STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_FAILIFTHERE;
+        if (SUCCEEDED(SHCreateStreamOnFileEx(lnk.c_str(), mode, FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &stream))) {
+            ok = SUCCEEDED(persist->Save(stream, TRUE)) && SUCCEEDED(stream->Commit(STGC_DEFAULT));
+            stream->Release();
+            if (!ok) remove_file(lnk);
+        }
+        persist->Release();
     }
     link->Release();
     return ok;
+}
+void shell_notify_created(const fs::path &path) {
+    // Publish the final item only. Never wait for Explorer or refresh every desktop icon.
+    SHChangeNotify(SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
 }
 void shell_notify_update(const fs::path &path) {
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, path.c_str(), nullptr);
@@ -664,14 +689,20 @@ std::string file_version_of(const fs::path &path) {
     return buf;
 }
 
-fs::path desktop_dir() {
+fs::path desktop_dir(bool requireKnownFolder) {
 #ifdef PDFSHELF_TEST
     auto dir = to_path(get_env_u8(L"LOCALAPPDATA")) / L"TestDesktop";
     ensure_dir(dir);
     return dir;
 #else
-    wchar_t buf[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, buf))) return buf;
+    PWSTR raw = nullptr;
+    HRESULT hr = SHGetKnownFolderPath(FOLDERID_Desktop, KF_FLAG_DEFAULT, nullptr, &raw);
+    fs::path dir;
+    if (SUCCEEDED(hr) && raw) dir = raw;
+    CoTaskMemFree(raw);
+    if (dir.is_absolute()) return dir;
+    // Never create a link in a guessed folder if the desktop is redirected or offline.
+    if (requireKnownFolder) throw std::runtime_error("无法确定当前账户的桌面位置，请检查桌面文件夹是否可用。");
     return to_path(get_env_u8(L"USERPROFILE")) / L"Desktop";
 #endif
 }

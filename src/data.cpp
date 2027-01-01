@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "data.h"
 #include "notes.h"
 #include <fstream>
@@ -24,7 +25,7 @@ fs::path marks_path(const std::string &key) { return profile_dir() / to_wide("ma
 fs::path labels_path(const std::string &key) { return profile_dir() / to_wide("labels-v1-" + key + ".json"); }
 fs::path annotations_path(const std::string &key) { return profile_dir() / to_wide("annotations-v1-" + key + ".sqlite3"); }
 fs::path recent_path(const std::string &key) { return profile_dir() / to_wide("recent-" + key + ".json"); }
-fs::path find_path(const std::string &key) { return profile_dir() / to_wide("find-v2-" + key + ".json"); }
+fs::path find_path(const std::string &key) { return profile_dir() / to_wide("find-v3-" + key + ".json"); }
 fs::path prefs_path() { return profile_dir() / L"preferences-v1.json"; }
 fs::path settings_path() { return profile_dir() / L"settings-v1.json"; }
 fs::path shelf_path() { return profile_dir() / L"shelf-v1.json"; }
@@ -245,7 +246,7 @@ std::optional<Meta> read_meta(const fs::path &path, bool allowLegacyDisplay) {
         Stamp st;
         if (!parse_stamp(j.get("stamp"), st)) return std::nullopt;
         Stamp cur = file_stamp(path);
-        if (!(cur == st)) return std::nullopt;
+        if ((!cur.changed && !allowLegacyDisplay) || !(cur == st)) return std::nullopt;
         // A sync tool may preserve file length and LastWriteTime after edits.
         // Legacy cache entries can still populate the shelf until first open.
         if (j.has("volume") && j.has("change")) {
@@ -309,7 +310,7 @@ BookIdentity inspect_pdf(const fs::path &path, bool strict, bool wantCover) {
         if (read_file(cover_path(cached->key), jpg)) {
             Img cover;
             if (wic_decode_first(jpg, cover) && cover.w > 0 && cover.w <= 920 && cover.h <= 720) {
-                if (file_stamp(path) == sig) return {cached->key, cached->count, cover, sig};
+                if (file_stamp(path).same_revision(sig)) return {cached->key, cached->count, cover, sig};
             }
         }
     }
@@ -333,7 +334,7 @@ BookIdentity inspect_pdf(const fs::path &path, bool strict, bool wantCover) {
         if (valid && valid->count == count) key = valid->key;
         else {
             key = sha256_file(path);
-            if (file_stamp(path) != sig) throw std::runtime_error("文件刚刚发生变化，请重新选择。");
+            if (!file_stamp(path).same_revision(sig)) throw std::runtime_error("文件刚刚发生变化，请重新选择。");
             remember_meta(path, sig, key, count);
         }
     }
@@ -355,7 +356,7 @@ BookIdentity inspect_pdf(const fs::path &path, bool strict, bool wantCover) {
             cover = img_thumbnail(cover, 920, 720);
         }
     }
-    if (file_stamp(path) != sig) throw std::runtime_error("文件刚刚发生变化，请重新选择。");
+    if (!file_stamp(path).same_revision(sig)) throw std::runtime_error("文件刚刚发生变化，请重新选择。");
     return {key, count, cover, sig};
 }
 
@@ -394,15 +395,14 @@ std::vector<fs::path> load_books(std::string *startup_note) {
         if (startup_note) *startup_note = "书架记录已损坏，原文件已备份为：\n" + utf8(backup) + "\n本次以空书架启动，可重新添加 PDF。";
         return books;
     }
+    std::unordered_set<std::wstring> seen;
+    seen.reserve(data.a.size());
     size_t validCount = 0;
     for (auto &item : data.a) {
         if (!item.isStr()) continue;
         fs::path p = to_path(item.s);
         if (is_abs_pdf(p)) {
-            bool dup = false;
-            std::wstring l = lower_wide(p.native());
-            for (auto &b : books) if (lower_wide(b.native()) == l) { dup = true; break; }
-            if (!dup) books.push_back(p);
+            if (seen.emplace(lower_wide(p.lexically_normal().native())).second) books.push_back(p);
             ++validCount;
         }
     }
@@ -699,6 +699,14 @@ ResumeState read_resume(const std::string &key, int count, bool useRememberedVie
         fs::path file = which == 0 ? p : b;
         std::string raw;
         bool exists = read_file(file, raw);
+        if (!exists && !which) {
+            DWORD e = GetLastError();
+            if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) {
+                st.busy = true;
+                st.warning = "正在等待阅读进度，暂不写入";
+                return st;
+            }
+        }
         if (which == 0) {
             st.expected_exists = exists;
             if (exists) st.expected = raw;
@@ -735,7 +743,8 @@ J read_nav_for_view(const std::string &raw) {
 bool store_progress(const std::string &key, int count, const fs::path &pdf, const Stamp &atOpen,
                     bool expected_exists, const std::string &expected, double position, int z, double u,
                     const J *navigation, long long seq, std::string &newExpected, bool &newExpectedExists) {
-    if (file_stamp(pdf) != atOpen) return false;
+    if (!file_stamp(pdf).same_revision(atOpen)) return false;
+    if (!atOpen.changed && hash_content(pdf)!=key) return false;
     FileLock lock(profile_dir() / to_wide("writer-" + key + ".lock"), 10, 30);
     fs::path p = position_path(key), b = fs::path(p).replace_extension(".bak");
     std::string old; bool oldExists = read_record(p, old);
@@ -763,7 +772,7 @@ bool store_progress(const std::string &key, int count, const fs::path &pdf, cons
             }
         }
     }
-    if (file_stamp(pdf) != atOpen) return false;
+    if (!file_stamp(pdf).same_revision(atOpen)) return false;
     J rec = J::obj();
     rec["version"] = 2; rec["book"] = key; rec["position"] = position;
     J view = J::obj(); view["z"] = z; view["u"] = u; rec["view"] = view;
@@ -878,7 +887,7 @@ void trim_cache(const std::string &currentKey) {
             if (is_reparse(p) || !file_exists(p)) continue;
             std::string n = utf8(p.filename());
             bool allowed = false;
-            if ((n.rfind("find-v1-", 0) == 0 || n.rfind("find-v2-", 0) == 0) && n.size() == 8 + 64 + 5) allowed = is_hex_lower(n.substr(8, 64), 64);
+            if ((n.rfind("find-v1-", 0) == 0 || n.rfind("find-v2-", 0) == 0 || n.rfind("find-v3-", 0) == 0) && n.size() == 8 + 64 + 5) allowed = is_hex_lower(n.substr(8, 64), 64);
             else if (n.rfind("glance-v1-", 0) == 0 || n.rfind("opening-v1-", 0) == 0 || n.rfind("layout-v1-", 0) == 0 || n.rfind("page-cache-v2-", 0) == 0) allowed = true;
             else if (n.rfind("pdfjs-", 0) == 0) allowed = true;
             if (!allowed) continue;

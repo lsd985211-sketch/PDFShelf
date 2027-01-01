@@ -114,6 +114,7 @@ public:
 };
 struct SavedView { bool has = false; int z = 100; double u = 0.5; };
 struct ResumeState {
+    bool busy = false;
     double position = 0;
     std::string warning;
     std::string raw;       // valid saved record used (primary or backup)
