@@ -15,7 +15,7 @@
 #include "pdf.h"
 
 namespace maintenance {
-const char *VERSION = "2.4.0";
+const char *VERSION = "2.4.1";
 
 static bool personal(const std::string &n) {
     static const std::regex re(
@@ -515,6 +515,7 @@ int finish_files(const fs::path &app, const fs::path &profile) {
         try { retire_previous_files(app, profile, folder); } catch (...) {}
         if (int result = verify_release(app)) return result;
         try { remove_file(profile / L"updates" / L"prepared.json"); } catch (...) {}
+        storage_after_upgrade(profile,app,folder);
     }
     return 0;
 }
@@ -677,6 +678,7 @@ int upgrade_links(const fs::path &profile, bool rollback, const std::string &rol
         try { retire_previous_files(app, profile, prev); } catch (...) {}
         if (int result = verify_release(app)) return result;
         try { remove_file(profile / L"updates" / L"prepared.json"); } catch (...) {}
+        if (!retry) storage_after_upgrade(profile,app,prev);
     }
     return 0;
 }

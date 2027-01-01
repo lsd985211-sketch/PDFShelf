@@ -458,6 +458,7 @@ struct ShelfWindow {
         HWND h = hwnd;
         bool strict = read_settings().verifyBytes;
         if (!infoWorker.joinable()) infoWorker = std::thread([this]() {
+            bool first=true;
             for (;;) {
                 std::unique_lock lock(infoMutex);
                 infoWake.wait(lock, [this] { return stopping || pendingInfo; });
@@ -466,6 +467,7 @@ struct ShelfWindow {
                 pendingInfo = {};
                 lock.unlock();
                 job();
+                if (first) { first=false; trim_cache(""); }
             }
         });
         std::lock_guard lock(infoMutex);

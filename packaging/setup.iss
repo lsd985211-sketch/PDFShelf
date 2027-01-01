@@ -5,8 +5,8 @@
 [Setup]
 AppId={{40BC776B-38A7-4EB9-978A-476CE38C63E8}
 AppName=PDF 书架
-AppVersion=2.4.0
-VersionInfoVersion=2.4.0.0
+AppVersion=2.4.1
+VersionInfoVersion=2.4.1.0
 DefaultDirName={localappdata}\Programs\PDFShelf
 DefaultGroupName=PDF 书架
 DisableProgramGroupPage=yes
@@ -22,13 +22,14 @@ WizardStyle=modern
 SetupIconFile=..\assets\pdf-shelf.ico
 UninstallDisplayIcon={app}\{#Exe}
 OutputDir={#ReleaseRoot}\out
-OutputBaseFilename=PDFShelf-Setup-2.4.0-win-x64
+OutputBaseFilename=PDFShelf-Setup-2.4.1-win-x64
 ChangesAssociations=yes
 CloseApplications=no
 RestartApplications=no
 SetupMutex=Local\PdfShelf.Setup.40BC776B38A74EB9978A476CE38C63E8
 UsePreviousTasks=yes
 CreateUninstallRegKey=not ExistingFilesUpdate
+Uninstallable=not ExistingFilesUpdate
 [Languages]
 Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 [Tasks]
@@ -37,25 +38,25 @@ Name: "desktopicon"; Description: "在当前用户的桌面创建快捷方式"; 
 Source: "{#ReleaseRoot}\dist\PdfShelf\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: not AssociationsOnly
 [Registry]
 ; Register a PDF handler without changing the default or Explorer's user-managed MRU.
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF 文档"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PDF 文档"
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PDF 书架"
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#Exe}"",0"
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\assets\pdf-reader.ico"",0"
-Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""
-Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "PDF 书架"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""
-Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "PDFShelf.PDF"; ValueData: ""; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PDF 书架"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "阅读、搜索和批注本地 PDF 文档"
-Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#Exe}"",0"
-Root: HKCU; Subkey: "Software\PDFShelf\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PDFShelf.PDF"
-Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "PDFShelf"; ValueData: "Software\PDFShelf\Capabilities"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: ""; ValueData: "用 PDF 书架阅读"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\assets\pdf-reader.ico"""
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"
-Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF 文档"; Flags: uninsdeletekey; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF"; ValueType: string; ValueName: "FriendlyTypeName"; ValueData: "PDF 文档"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PDF 书架"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#Exe}"",0"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\assets\pdf-reader.ico"",0"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\PDFShelf.PDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "PDF 书架"; Flags: uninsdeletekey; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\Applications\{#Exe}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "PDFShelf.PDF"; ValueData: ""; Flags: uninsdeletevalue; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "PDF 书架"; Flags: uninsdeletekey; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "阅读、搜索和批注本地 PDF 文档"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\PDFShelf\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: """{app}\{#Exe}"",0"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\PDFShelf\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "PDFShelf.PDF"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "PDFShelf"; ValueData: "Software\PDFShelf\Capabilities"; Flags: uninsdeletevalue; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: ""; ValueData: "用 PDF 书架阅读"; Flags: uninsdeletekey; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\assets\pdf-reader.ico"""; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Check: WriteAssociations
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.pdf\shell\PDFShelf.Read\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#Exe}"" --pdf ""%1"""; Check: WriteAssociations
 [Icons]
 Name: "{group}\PDF 书架"; Filename: "{app}\{#Exe}"; WorkingDir: "{app}"; Check: not ExistingFilesUpdate
 Name: "{userdesktop}\PDF 书架"; Filename: "{app}\{#Exe}"; Tasks: desktopicon; WorkingDir: "{app}"; Check: NoOtherLink
@@ -67,6 +68,11 @@ Filename: "{app}\{#Exe}"; Description: "打开 PDF 书架"; Flags: nowait postin
 function AssociationsOnly: Boolean;
 begin
   Result := WizardSilent and (ExpandConstant('{param:ASSOCIATIONSONLY|0}') = '1');
+end;
+
+function WriteAssociations: Boolean;
+begin
+  Result := AssociationsOnly or not (WizardSilent and (ExpandConstant('{param:FILESUPDATE|0}') = '1'));
 end;
 
 function ExistingFilesUpdate: Boolean;

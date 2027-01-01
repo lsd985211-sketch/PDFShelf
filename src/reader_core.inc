@@ -532,6 +532,7 @@ void ReaderWindow::renderLoop() {
 }
 
 void ReaderWindow::bgLoop() {
+    trim_cache(key);
     PdfDoc doc;
     bool opened = false;
     long long seq = 0;

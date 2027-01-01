@@ -287,6 +287,8 @@ std::string make_cover_jpeg(const Img &cover, int quality) {
     return jpg;
 }
 void save_cover_cache(const std::string &key, const Img &fullCover) {
+    std::error_code ec;
+    if (fs::space(profile_dir(),ec).available < (72ull<<20) || ec) return;
     // opening-v1 cache: full 1440/2304 JPEG quality 86 wrapped with sha256
     std::string fulljpg;
     if (wic_encode_jpeg(fullCover, 86, fulljpg) && fulljpg.size() < (6u << 20)) {
@@ -298,6 +300,7 @@ void save_cover_cache(const std::string &key, const Img &fullCover) {
     if (wic_encode_jpeg(th, 88, jpg)) {
         try { atomic_write(cover_path(key), jpg); } catch (...) {}
     }
+    trim_cache(key);
 }
 
 BookIdentity inspect_pdf(const fs::path &path, bool strict, bool wantCover) {
@@ -875,33 +878,9 @@ void save_text_index(const std::string &key, const std::vector<std::string> &pag
         J arr = J::arr();
         for (auto &s : pages) arr.push(s);
         std::string raw = arr.dump(-1, false);
-        if (raw.size() < (32u << 20)) atomic_write(find_path(key), raw);
-    } catch (...) {}
-}
-void trim_cache(const std::string &currentKey) {
-    try {
-        struct F { long long mtime; uint64_t size; fs::path p; std::string name; };
-        std::vector<F> files; uint64_t total = 0;
-        const uint64_t LIMIT = 768ULL * 1024 * 1024;
-        for (auto &p : list_dir(profile_dir())) {
-            if (is_reparse(p) || !file_exists(p)) continue;
-            std::string n = utf8(p.filename());
-            bool allowed = false;
-            if ((n.rfind("find-v1-", 0) == 0 || n.rfind("find-v2-", 0) == 0 || n.rfind("find-v3-", 0) == 0) && n.size() == 8 + 64 + 5) allowed = is_hex_lower(n.substr(8, 64), 64);
-            else if (n.rfind("glance-v1-", 0) == 0 || n.rfind("opening-v1-", 0) == 0 || n.rfind("layout-v1-", 0) == 0 || n.rfind("page-cache-v2-", 0) == 0) allowed = true;
-            else if (n.rfind("pdfjs-", 0) == 0) allowed = true;
-            if (!allowed) continue;
-            Stamp st = file_stamp(p);
-            if (!stamp_valid(st)) continue;
-            files.push_back({(long long)(st.mtime_ns / 1000000000ULL), st.size, p, n});
-            total += st.size;
-        }
-        std::sort(files.begin(), files.end(), [](const F &a, const F &b) { return a.mtime < b.mtime; });
-        double cutoff = now_epoch() - 30 * 86400;
-        for (auto &f : files) {
-            if (total <= LIMIT) break;
-            if (f.name.find(currentKey) != std::string::npos || f.mtime > cutoff) continue;
-            if (file_exists(f.p)) { remove_file(f.p); total -= std::min(total, f.size); }
+        if (raw.size() < (32u << 20) && fs::space(profile_dir()).available > raw.size() + (64ull<<20)) {
+            atomic_write(find_path(key),raw);
+            trim_cache(key);
         }
     } catch (...) {}
 }
