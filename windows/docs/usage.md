@@ -1,6 +1,6 @@
 # PDF 书架使用指南
 
-[返回首页](../README.md) · [下载安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/latest)
+[返回首页](../../README.md) · [下载安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/latest)
 
 ## 添加和打开书籍
 

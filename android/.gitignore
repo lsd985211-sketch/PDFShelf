@@ -1,0 +1,6 @@
+build/
+.signing/
+__pycache__/
+*.pyc
+*.apk
+vendor/*.aar

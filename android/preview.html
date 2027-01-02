@@ -1,0 +1,310 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PDF 书架 · 安卓交互原型</title>
+<style>
+*{box-sizing:border-box}
+:root{--teal:#0c665d;--ink:#152f2e;--sub:#677b77;--paper:#f6f7f2;--mint:#e2f0eb;--line:#e1e7e3}
+body{margin:0;color:var(--ink);background:radial-gradient(ellipse at top,#fafbf7,#e6ebe6);font:15px/1.55 'Microsoft YaHei',sans-serif;min-height:100vh}
+button,input,textarea,select{font:inherit;color:inherit}
+button{border:0;background:none;color:var(--teal);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:600;white-space:nowrap;padding:9px 13px;border-radius:10px}
+button:hover{background:var(--mint)}button:active{transform:translateY(1px)}
+button.on,.solid,button.solid:hover{background:var(--teal);color:white}
+button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+header{display:flex;align-items:center;justify-content:space-between;margin:0 auto;max-width:1150px;height:84px;padding:0 22px;gap:15px}
+.brand{display:flex;align-items:center;gap:12px;font-size:21px;font-weight:bold;letter-spacing:.4px}
+.brand small{color:var(--sub);font-size:13px;font-weight:400;padding-left:4px}
+.switch{padding:4px;display:flex;background:#e1e7e2;border-radius:14px}
+.switch button{font-size:14px;padding:7px 16px;color:#5c716d}
+.switch button.on{background:white;color:var(--teal);box-shadow:0 2px 6px #17372d12}
+#device{position:relative;overflow:hidden;margin:0 auto;display:flex;flex-direction:column;border:9px solid #243130;border-radius:28px;background:var(--paper);width:min(1100px,95vw);height:clamp(560px,calc(100dvh - 145px),845px);box-shadow:0 22px 48px #12362a24,0 0 0 2px #687672;transition:width .28s}
+#device.phone{width:min(403px,97vw);height:clamp(570px,calc(100dvh - 145px),840px);border-radius:33px}
+#app{min-height:0;display:flex;flex-direction:column;height:100%;font-size:15px}
+#app>div:not(.body,.shelf){flex-shrink:0}
+.bar,.tools,.foot,.strip{display:flex;align-items:center;justify-content:space-between;padding:6px 14px;gap:5px}
+.bar{height:58px}.bar b{font-size:17px;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.tools{background:white;border-block:1px solid var(--line);padding:5px 13px;justify-content:space-around}
+.tools button{flex:1;max-width:145px}
+.body{display:flex;min-height:0;flex:1;position:relative}
+aside{background:white;width:min(267px,36%);flex-shrink:0;display:flex;flex-direction:column}
+.cap{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 10px 22px;font-size:17px}
+.list{overflow:auto;flex:1;padding:0 12px 16px}
+.item{display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);border-radius:0;color:var(--ink);width:100%;text-align:left;white-space:normal;font-weight:400;padding:15px 12px}
+.item.active{background:var(--mint);color:var(--teal);font-weight:600;border-radius:10px;border-color:transparent}
+.item small{color:var(--sub);font:13px Arial;white-space:nowrap}
+.item em{font-style:normal;display:block;color:var(--sub);font-size:12px;margin-top:5px}
+.item span{overflow-wrap:anywhere}
+.pagewrap{flex:1;overflow:auto;background:#dfe4df;min-width:0;scrollbar-color:#a9b7af transparent;position:relative;scrollbar-width:thin}
+.page{width:100%;max-width:820px;min-height:100%;padding:0 0 22px;margin:auto;box-shadow:0 2px 8px #4561;background:white;color:#223f40;container-type:inline-size}
+article{padding:5.4cqw 8cqw;position:relative;min-height:118cqw;letter-spacing:.04cqw;font:2.55cqw/1.95 'SimSun',serif}
+article .folio{display:flex;justify-content:space-between;color:#59857d;font:600 1.85cqw/1.6 'Microsoft YaHei';letter-spacing:.12cqw;border-bottom:1px solid #cbdcd7;padding-bottom:1.4cqw}
+article h1{font:700 4.65cqw/1.35 'Microsoft YaHei';color:#134e48;margin:4.7cqw 0 1.2cqw}
+article h2{font:700 3cqw 'Microsoft YaHei';color:#165953;margin:3cqw 0 1cqw}
+article p{margin:1.6cqw 0;text-align:justify}
+article .lead{color:#b16d43;font:600 1.88cqw 'Microsoft YaHei';letter-spacing:.2cqw}
+article figure{margin:2.8cqw 0;text-align:center}
+article figure svg{display:block;width:100%;background:#f3f7f4;border-radius:1.2cqw}
+figcaption{font:2cqw 'Microsoft YaHei';margin:1.9cqw 0;color:#547670}
+article table{font:2.2cqw/1.55 'Microsoft YaHei';margin:3cqw 0;width:100%;border-collapse:collapse}
+article th,article td{text-align:left;padding:1.45cqw 2cqw;border-bottom:1px solid #d8e5df}
+article th{background:#e1efe9;color:#166157}
+article blockquote{padding:2.3cqw 3cqw;margin:3cqw 0;background:#f2f6f1;border-left:.4cqw solid #498e7c;font:2.15cqw/1.8 'Microsoft YaHei'}
+article .num{position:absolute;bottom:3cqw;right:8cqw;font:2.1cqw Georgia;color:#527365}
+mark{color:inherit;background:#ffe39b;border-radius:.35cqw;padding:.2cqw 0}
+.night .page{filter:invert(.88) hue-rotate(170deg)}.night .pagewrap{background:#141c1b}
+.foot{background:var(--paper);border-top:1px solid var(--line);height:59px;gap:4px}
+.foot button{font-size:14px}.strip{font-size:13px;padding:3px 12px;background:var(--mint)}
+input,textarea,select{border:1px solid #d4dfda;outline:none;border-radius:11px;padding:11px 12px;background:white;min-width:0}
+input:focus,textarea:focus{border-color:var(--teal)}
+input[type=range]{flex:1;accent-color:var(--teal);padding:0;margin:0 10px}
+footer{text-align:center;color:#62746e;padding:19px 10px 12px;font-size:13px}
+.small{font-size:13px;color:var(--sub);line-height:1.7}
+.shelf{padding:24px 30px;overflow:auto}
+.shelf h1{font-size:25px;margin:0}.shelf .bar{padding:0;gap:10px}
+.books{display:grid;grid-template-columns:repeat(auto-fill,minmax(154px,1fr));gap:26px 22px;margin-top:14px}
+.book{display:block;padding:0;text-align:left;width:100%;white-space:normal;color:var(--ink)}
+.cover{position:relative;overflow:hidden;height:auto;aspect-ratio:.74;padding:15% 10%;color:white;border-radius:3px 9px 9px 3px;box-shadow:inset 1px 1px 3px #fff4,0 5px 10px #20362820}
+.cover:after{content:'';position:absolute;top:0;left:0;width:8%;height:100%;background:linear-gradient(90deg,#0003,#fff1,#0002,transparent)}
+.cover svg{width:100%;bottom:6%;position:absolute;left:0}
+.cover strong{font-size:21px;display:block;letter-spacing:1px}
+.cover i{font:10px Georgia;letter-spacing:1.3px}
+.book>b{display:block;margin:12px 0 2px}
+progress{width:100%;height:6px;accent-color:var(--teal);display:block;margin-top:6px}
+#overlay{position:absolute;inset:0;background:#14272257;display:grid;place-items:center;z-index:4}
+#overlay:empty{display:none}
+.modal{width:min(410px,91%);background:white;border-radius:20px;padding:22px;max-height:90%;overflow:auto;box-shadow:0 10px 32px #0b3a3133}
+.modal h3{font-size:18px;margin:0 0 14px}
+.modal textarea,.modal input{width:100%;margin:6px 0 12px}
+.modal textarea{resize:vertical;min-height:92px}
+.actions{display:flex;justify-content:flex-end;gap:5px;flex-wrap:wrap;margin-top:12px}
+#msg{display:none;position:absolute;bottom:72px;left:50%;transform:translateX(-50%);background:#183f39;color:white;border-radius:24px;padding:11px 20px;font-size:13px;width:max-content;max-width:88%;z-index:6}
+.phone .tools,.phone .bar,.phone .foot,.phone .strip{padding:3px 7px;gap:0}
+.phone .tools button,.phone .bar button,.phone .foot button{font-size:13px;padding:10px 6px}
+.phone .bar b{font-size:15px}
+.phone .tools button svg,.phone .foot svg,.phone .bar button:not(:first-child) svg,.phone input[type=range]{display:none}
+.phone .shelf{padding:12px 15px}
+.phone .books{grid-template-columns:1fr 1fr;gap:20px 14px}
+.phone aside{position:absolute;bottom:0;left:0;width:100%;max-height:79%;z-index:3;border-radius:20px 20px 0 0;box-shadow:0 -8px 25px #17342f22}
+.phone .strip button{font-size:12px;padding:7px 4px}
+.phone .bar,.phone .foot{height:49px}
+.phone .page{max-width:none}
+.phone article{font-size:3.55cqw;padding:6cqw}
+.phone article h1{font-size:5.65cqw}
+.phone article h2{font-size:4.2cqw}
+.phone article .folio,.phone article .lead,.phone figcaption,.phone article .num{font-size:2.55cqw}
+.phone article table,.phone article blockquote{font-size:3.1cqw}
+.phone article{min-height:143cqw;padding-bottom:9cqw}
+@media(max-width:670px){header{padding:0 10px;height:62px}.brand{font-size:16px}.brand small,.switch{display:none}#device.phone{height:calc(100dvh - 113px);border:0;border-radius:12px;box-shadow:0 2px 18px #2342;width:99vw}footer{padding:9px 4px;font-size:11px}}
+@page{size:720px 864px;margin:0}
+@media print{body{background:white}.page{width:720px;height:864px;overflow:hidden;break-after:page;padding:0;box-shadow:none}article{min-height:120cqw}body>*:not(.page){display:none!important}}
+
+.book .cover svg{height:auto}
+#wrap .page{position:relative}
+#wrap article{padding-bottom:10cqw}
+#wrap .annot{cursor:pointer}
+#wrap .region{position:absolute;border:2px solid #d29326;border-radius:3px;background:#f6ad2226;cursor:pointer}
+#wrap.drawing article{cursor:crosshair;touch-action:none;user-select:none}
+#wrap.picking article{cursor:text}
+::selection{background:#b2dfe3}
+.found{background:#ffd3a1;color:#562800;border-radius:2px}
+.panelHint{padding:7px 14px;display:flex;align-items:center;justify-content:space-between;background:var(--mint);font-size:13px}
+.panelHint button{padding:3px 6px}
+.modal .small{overflow-wrap:anywhere}
+.modal .colors{display:flex;gap:10px}
+.colors button{height:34px;width:34px;padding:0;border-radius:50%}
+.colors .selected{outline:2px solid #175951;outline-offset:2px}
+#msg{pointer-events:none}
+@media(max-width:960px){.tools button{padding-inline:5px}.tools{gap:0}.tools svg{display:none}}
+@media(max-width:670px){#device.phone{min-height:310px}.brand small{display:inline;font-size:12px}header{height:49px}header svg{width:32px}}
+@media(max-height:550px){header,footer{display:none}#device,#device.phone{height:100dvh;min-height:0;width:100vw;border:0;border-radius:0}.bar,.foot,.phone .bar,.phone .foot{height:38px}.tools,.phone .tools{padding:0}.tools button,.phone .tools button{padding:6px}.phone article{font-size:2.8cqw}}
+</style></head><body>
+<header><div class="brand"><svg width="39" height="39" viewBox="0 0 44 44"><rect width="44" height="44" rx="12" fill="#105b52"/><path fill="#fffae9" d="M7 11Q15 10 21 14V35Q15 32 7 32ZM23 14Q29 10 37 11V32Q30 32 23 35Z"/><path fill="#e9a059" d="M27 10L32 9V22L29.5 20L27 22Z"/></svg>PDF 书架 <small>安卓交互原型</small></div><div class="switch"><button id="phoneBtn" onclick="resize(true)">手机</button><button id="padBtn" onclick="resize(false)">平板</button></div></header>
+<div id="device"><div id="app"></div><div id="overlay"></div><div id="msg"></div></div>
+<footer>使用示例内容体验布局和交互 · 预览记录仅在当前页面保留 · PDF 文件操作请使用 APK</footer>
+<script>
+const $=id=>document.getElementById(id),esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const icons={back:'M15 5L8 12l7 7',search:'M18 18l4 4M19 11a8 8 0 1 1-16 0a8 8 0 1 1 16 0',menu:'M4 6h16M4 12h16M4 18h16',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',mark:'M6 3h12v18l-6-4-6 4z',note:'M14 4H4v16h16V10M10 14l1-4 8-8 3 3-8 8z',text:'M4 6V4h16v2M12 4v16M8 20h8',area:'M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5',next:'M9 5l7 7-7 7',close:'M6 6l12 12M6 18L18 6',more:'M4 11h1v1H4zm8 0h1v1h-1zm8 0h1v1h-1z',pad:'M2 4h20v16H2zM18 11v2',phone:'M6 2h12v20H6zM11 18h2'};
+function icon(n){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[n]+'"/></svg>'}
+function btn(t,fn,ic='',c=''){return '<button class="'+c+'" onclick="'+fn+'">'+(ic?icon(ic):'')+t+'</button>'}
+function membrane(){
+let s='<svg viewBox="0 0 660 252" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="lip" x2=".5" y2="1"><stop stop-color="#92cec0"/><stop offset="1" stop-color="#228578"/></linearGradient><linearGradient id="pro" x2=".7" y2="1"><stop stop-color="#f8c787"/><stop offset="1" stop-color="#c97649"/></linearGradient></defs><g font-family="Microsoft YaHei" font-size="15" fill="#466e67"><text x="32" y="36">细胞外</text><text x="32" y="226">细胞内</text>';
+for(let i=0;i<29;i++){let x=i*20+48,y=90+Math.sin(i/4)*6; for(let dir of [1,-1])s+='<g transform="translate('+x+' '+(dir==1?y:y+76)+') scale(1 '+dir+')"><path d="M-3 5L-5 22L-2 34M4 5L3 23L7 34" fill="none" stroke="#b7a46b" stroke-width="3.8" stroke-linecap="round"/><circle r="8.7" fill="url(#lip)"/><circle cx="-2" cy="-3" r="2.8" fill="#e7fff9" opacity=".55"/></g>'}
+s+='<path d="M194 110C176 83 191 55 216 65S243 97 234 120S251 183 226 191S178 174 193 145Q200 128 194 110M265 113C275 88 254 66 282 59S317 92 302 113S321 161 303 181S255 183 265 151Q272 130 265 113" fill="url(#pro)" stroke="#b66e48" stroke-width="1.2"/><path d="M248 48V205m-8-10 8 10 8-10" fill="none" stroke="#45778a" stroke-width="2.4" stroke-dasharray="5 3"/><g fill="#6699a9"><circle cx="248" cy="102" r="6"/><circle cx="248" cy="157" r="6"/></g><path d="M452 91Q434 76 450 56T495 55Q512 82 482 99Z" fill="url(#pro)"/><g fill="none" stroke="#688780" stroke-width="1.3"><path d="M303 80L337 30H370M501 119l46-78h35M399 161L441 215H469"/></g><text x="374" y="35">膜蛋白</text><text x="586" y="45">疏水尾</text><text x="476" y="221">亲水头</text></g></svg>';return s}
+const titles=['细胞膜的基本结构','磷脂双分子层','跨膜运输的方式','图文摘录与复习','从搜索回到原位'];
+const content=[
+'<p>细胞膜是细胞与外界之间的边界。<mark>磷脂双分子层构成细胞膜的基本骨架</mark>，不同的蛋白质分布在这层连续的结构中。</p><figure>'+membrane()+'<figcaption>图 1　细胞膜的结构示意图</figcaption></figure><h2>一、膜的流动性</h2><p>膜上的磷脂分子可以沿膜面移动。许多膜蛋白也能在一定范围内改变位置。我们可以把这幅图看作一个瞬间的切片。</p><blockquote>读图练习　找到图中橙色的膜蛋白，比较它与磷脂分子在膜中的位置。</blockquote>',
+'<p>一个磷脂分子有亲水的头部和疏水的尾部。两层分子相对排列，头部朝向膜两侧的水环境，尾部相对，藏在双层内部。</p><h2>一、分子的排列</h2><figure>'+membrane()+'<figcaption>图 2　两层磷脂分子的方向</figcaption></figure><p>在图中，绿色圆形代表亲水头部。试着从上往下观察，找出每一侧亲水头和疏水尾的方向。</p><blockquote>笔记练习　选中第一句，给亲水头部和疏水尾部添加不同颜色的标记。</blockquote>',
+'<p>细胞膜能选择性地让物质通过。比较不同运输方式时，可以先观察物质移动的方向，再看是否有蛋白质参与。</p><h2>一、比较三种运输方式</h2><table><tr><th>运输方式</th><th>膜蛋白参与</th><th>举例</th></tr><tr><td>简单扩散</td><td>不需要</td><td>氧气扩散</td></tr><tr><td>易化扩散</td><td>需要</td><td>离子通道</td></tr><tr><td>主动运输</td><td>需要</td><td>钠钾泵</td></tr></table><p>蛋白质参与的运输并不都要直接消耗能量。可以在易化扩散和主动运输之间画一条对比线。</p><blockquote>选字练习　从表格前的正文拖选到表格下方，检查摘录是否跳过表格。需要表格内容时可在更多菜单切换。</blockquote>',
+'<p>阅读图文并排的内容时，把选中的区域和自己的解释保存在一起，复习时能更快地找回上下文。</p><figure>'+membrane()+'<figcaption>图 3　框选练习用图</figcaption></figure><h2>一、把图变成问题</h2><p>框选图中间的通道，然后写下一句问题。下次回到这页时，先看图回答，再点开批注核对。</p><blockquote>导出练习　从更多菜单选择 Markdown 与配图，在导出的压缩包中检查图片和笔记。</blockquote>',
+'<p>阅读长章节时，经常会想起前面的一张图。先把当前位置留住，再去查找图中出现过的词。</p><h2>一、全文搜索</h2><p>试着用空格分隔“细胞膜”和“蛋白质”，选择同一句，再切换到同一页，观察结果有何变化。</p><table><tr><th>搜索范围</th><th>结果条件</th></tr><tr><td>任一词</td><td>命中任意一个词</td></tr><tr><td>同一句</td><td>所有词都出现在一句中</td></tr><tr><td>同一页</td><td>所有词都出现在一页中</td></tr></table><p>找到目标后，可以点“返回原位”继续之前的阅读，也可以点“从这里读”把当前页作为新的起点。</p><blockquote>数字练习　搜索 10^3 和 103，观察 10³ 与普通数字的区别。</blockquote>'];
+function page(i){return '<div class="page"><article><div class="folio"><span>微观图谱　 /　细胞与结构</span><span>阅读练习　0'+(i+1)+'</span></div><h1>'+titles[i]+'</h1><div class="lead">CELL ATLAS　 /　0'+(i+1)+'</div>'+content[i]+'<div class="num">—　'+(i+1)+'　—</div></article></div>'}
+
+let phone=innerWidth<720,pg=0,tab=phone?-1:0,reading=true,night=false,full=false,origin=null,hits=[],idx=0,zoom=1;
+let notes=[{p:0,q:'磷脂双分子层构成细胞膜的基本骨架',n:'复习时对照图 1。'}],marks=[{p:2,n:'运输方式对照表'}],trail=[],timer;
+function msg(s){$('msg').textContent=s;$('msg').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('msg').style.display='none',2600)}
+function resize(p){phone=p;tab=p?-1:origin?4:0;draw(true)}
+window.addEventListener('resize',()=>{if(innerWidth<720&&!phone)resize(true)});
+let mode='',pending=null,words=[],searchText='细胞膜 蛋白质',scope=1,undoStack=[];
+const colors=['#ffe39b','#a6ebd2','#b8ddff','#ffc2ce'];
+function checkpoint(){undoStack.push(JSON.stringify({notes,marks}));if(undoStack.length>30)undoStack.shift()}
+function undo(){closeBox();if(!undoStack.length)return msg('没有可撤销的操作');let state=JSON.parse(undoStack.pop());notes=state.notes;marks=state.marks;draw(true);msg('已撤销')}
+function choose(m){
+ let sel=getSelection();
+ if(m==='text'&&!sel.isCollapsed&&$('wrap').contains(sel.anchorNode)&&$('wrap').contains(sel.focusNode)){
+  return addText(sel)
+ }
+ mode=mode===m?'':m;tab=phone?-1:tab;draw(true)
+}
+function addText(sel){
+ const article=$('wrap').querySelector('article'),range=sel.getRangeAt(0);
+ if(!article.contains(range.commonAncestorContainer))return;
+ let before=document.createRange();before.selectNodeContents(article);before.setEnd(range.startContainer,range.startOffset);
+ let q=range.toString(),a=before.toString().length;sel.removeAllRanges();
+ if(!q.trim())return;pending={p:pg,q,n:'',a};mode='';draw(true);editor(-1)
+}
+function decorate(article){
+ let walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT),node,offset=0,all=article.textContent;
+ let ranges=[];
+ notes.forEach((note,i)=>{
+   if(note.p!==pg)return;
+   if(note.rect){const box=document.createElement('div');box.className='region';let [x,y,w,h]=note.rect;
+     box.style.cssText='left:'+x+'%;top:'+y+'%;width:'+w+'%;height:'+h+'%;border-color:'+(note.color||'#d29326');box.dataset.note=i;article.append(box);return}
+   let start=note.a??all.indexOf(note.q);if(start>=0)ranges.push([start,start+note.q.length,i])
+ });
+ const hit=origin&&hits[idx];
+ if(hit&&hit.p===pg)for(const [a,b] of hit.ranges)ranges.push([a,b,-1]);
+ const nodes=[];while(node=walker.nextNode())nodes.push(node);
+ for(node of nodes){
+  let text=node.data,begin=offset;offset+=text.length;if(node.parentElement.closest('svg'))continue;
+  let active=ranges.filter(([a,b])=>a<offset&&b>begin);
+  if(!active.length)continue;
+  let cuts=[...new Set([0,text.length,...active.flatMap(([a,b])=>[Math.max(0,a-begin),Math.min(text.length,b-begin)])])].sort((a,b)=>a-b);
+  let frag=document.createDocumentFragment();
+  for(let k=1;k<cuts.length;k++){
+   let pos=cuts[k-1]+begin,v=document.createTextNode(text.slice(cuts[k-1],cuts[k]));
+   for(let [a,b,i] of active)if(a<=pos&&pos<b){
+    let el=document.createElement('mark');el.append(v);
+    if(i<0)el.className='found';else{el.className='annot';el.dataset.note=i;el.style.backgroundColor=notes[i].color||colors[0]}
+    v=el
+   }
+   frag.append(v)
+  }
+  node.replaceWith(frag)
+ }
+}
+function wire(wrap){
+ let article=wrap.querySelector('article');article.querySelectorAll('mark').forEach(m=>m.replaceWith(...m.childNodes));decorate(article);
+ wrap.classList.toggle('drawing',mode==='area');wrap.classList.toggle('picking',mode==='text');
+ let start,box,rect;
+ function xy(e){let b=article.getBoundingClientRect();return [Math.max(0,Math.min(100,100*(e.clientX-b.left)/b.width)),Math.max(0,Math.min(100,100*(e.clientY-b.top)/b.height))]}
+ article.onpointerdown=e=>{if(mode!=='area')return;e.preventDefault();article.setPointerCapture(e.pointerId);start=xy(e);box=document.createElement('div');box.className='region';article.append(box)};
+ article.onpointermove=e=>{if(!start)return;let [x,y]=xy(e),[u,v]=start;rect=[Math.min(x,u),Math.min(y,v),Math.abs(x-u),Math.abs(y-v)];box.style.cssText='left:'+rect[0]+'%;top:'+rect[1]+'%;width:'+rect[2]+'%;height:'+rect[3]+'%'};
+ article.onpointercancel=()=>{start=null;box?.remove()};
+ article.onpointerup=e=>{
+   if(mode==='text'&&!getSelection().isCollapsed){addText(getSelection());return}
+   if(!start)return;article.onpointermove(e);start=null;
+   if(rect[2]<1||rect[3]<1){box.remove();return}
+   pending={p:pg,q:'区域摘录 · '+titles[pg],n:'',rect};mode='';draw(true);editor(-1)
+ };
+ wrap.onclick=e=>{
+  if(mode||getSelection().toString())return;
+  if(phone&&tab>=0){panel(tab);return}
+  let m=e.target.closest('[data-note]');if(m){editor(+m.dataset.note);return}
+  full=!full;draw(true)
+ }
+}
+function modal(t,s){$('overlay').innerHTML='<div class="modal"><h3>'+t+'</h3>'+s+'</div>'}
+function closeBox(){$('overlay').innerHTML=''}
+$('overlay').onclick=e=>{if(e.target===$('overlay'))closeBox()};
+function actions(s){return '<div class="actions">'+btn('取消','closeBox()')+s+'</div>'}
+function go(i){if(!Number.isInteger(i)||i<0||i>=titles.length)return msg("请输入 1 至 5 的页码");mode="";trail.push(pg);pg=i;reading=true;closeBox();if(phone)tab=-1;draw()}
+function panel(i){tab=tab==i?-1:i;draw(true)}
+function keep(){checkpoint();let m=marks.findIndex(a=>a.p==pg);if(m>=0)marks.splice(m,1);else marks.push({p:pg,n:titles[pg]});draw(true);msg(m>=0?'已移除书签':'已添加书签')}
+function end(back){let pos=origin;origin=null;hits=[];idx=-1;if(back&&pos)zoom=pos.z;tab=phone?-1:0;if(back&&pos){pg=pos.p;draw();$('wrap').scrollTop=pos.y;$('wrap').scrollLeft=pos.x}else draw(true)}
+function result(i){
+ idx=(i+hits.length)%hits.length;tab=phone?-1:4;go(hits[idx].p);
+ let el=$('wrap').querySelector('.found');if(el)el.scrollIntoView({block:'center',inline:'nearest'});
+ document.querySelector('aside .current')?.scrollIntoView({block:'nearest'})
+}
+function search(){
+ modal('全文搜索','<input id="query" placeholder="关键词用空格分隔"><select id="mode"><option>任一词</option><option>同一句</option><option>同一页</option></select>'+actions(btn('查找','find()','search','solid')));
+ let q=$('query');q.value=searchText;$('mode').selectedIndex=scope;
+ q.oninput=()=>$('mode').hidden=!/\s/.test(q.value.trim());q.oninput();q.focus();q.select();q.onkeydown=e=>{if(e.key==='Enter')find()}
+}
+function find(){
+ let q=$('query').value.trim();if(!q)return msg('请输入关键词');
+ const normalize=s=>s.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+/gu,t=>'^'+t.normalize('NFKC')).normalize('NFKC').toLowerCase();
+ let terms=[...new Set(q.split(/\s+/).map(normalize))],kind=terms.length===1?0:$('mode').selectedIndex;
+ let out=[];
+ titles.forEach((_,p)=>{
+  let el=document.createElement('div');el.innerHTML=page(p);let a=el.querySelector('article'),raw=a.textContent,spans=[];
+  let walker=document.createTreeWalker(a,NodeFilter.SHOW_TEXT),nd,off=0;
+  while(nd=walker.nextNode()){
+    let val=nd.data,base=off;off+=val.length;
+    if(nd.parentElement.closest('svg,.folio,.lead,.num'))continue;
+    let normalized='',map=[];
+    for(let m of val.matchAll(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+|./gu)){
+     let t=normalize(m[0]);if(!t.trim())continue;normalized+=t;for(let j=0;j<t.length;j++)map.push([base+m.index,base+m.index+m[0].length])
+    }
+    terms.forEach((term,k)=>{for(let i=normalized.indexOf(term);i>=0;i=normalized.indexOf(term,i+term.length)){
+     let x=map[i][0],y=map[i+term.length-1][1],block=nd.parentElement.closest('p,h1,h2,th,td,blockquote,figcaption')||nd.parentElement;
+     let r=document.createRange();r.selectNodeContents(a);r.setEndBefore(block);let lo=r.toString().length,hi=lo+block.textContent.length;
+     let l=x,h=y;while(l>lo&&!/[。？！；]/.test(raw[l-1]))l--;while(h<hi&&!/[。？！；]/.test(raw[h-1]))h++;
+     spans.push({x,y,k,l,h})
+    }})
+  }
+  let groups=new Map();for(let m of spans){let key=kind===2?0:kind===1?m.l:m.x;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m)}
+  for(let g of groups.values()){
+    if(kind&&new Set(g.map(m=>m.k)).size<terms.length)continue;
+    let first=g[0];out.push({p,n:raw.slice(first.l,first.h),ranges:g.map(m=>[m.x,m.y]),start:first.l})
+  }
+ });
+ if(!out.length){msg('没有匹配结果');return}
+ let wrap=$('wrap');origin=origin||{p:pg,y:wrap.scrollTop,x:wrap.scrollLeft,z:zoom};
+ words=terms;searchText=q;scope=$('mode').selectedIndex;hits=out;idx=-1;tab=4;mode='';closeBox();draw(true)
+}
+function excerpt(a){
+ let html='',last=0;
+ for(let [x,y] of a.ranges){
+  x-=a.start;y-=a.start;if(x<last||x>=a.n.length)continue;
+  html+=esc(a.n.slice(last,x))+'<mark class="found">'+esc(a.n.slice(x,y))+'</mark>';last=y
+ }
+ return html+esc(a.n.slice(last))
+}
+let selectedColor;
+function colorPick(i){selectedColor=colors[i];document.querySelectorAll('.colors button').forEach((b,j)=>b.className=i===j?'selected':'')}
+function editor(i){
+ let a=notes[i]||pending;selectedColor=a.color||colors[0];
+ modal('第 '+(a.p+1)+' 页 · '+(a.rect?'区域批注':'文字批注'),'<div class="small" id="quote">'+esc(a.q)+'</div><textarea id="note" placeholder="写下批注…">'+esc(a.n)+'</textarea><div class="colors">'+colors.map((c,j)=>'<button aria-label="'+['金黄','薄荷','天蓝','粉红'][j]+'" style="background:'+c+'" onclick="colorPick('+j+')"></button>').join('')+'</div>'+actions((i>=0?btn('定位','go('+a.p+')')+btn('删除','removeNote('+i+')'):'')+btn('保存','saveNote('+i+')','','solid')));
+ colorPick(colors.indexOf(selectedColor));$('note').focus()
+}
+function saveNote(i){checkpoint();let a={...(notes[i]||pending),n:$('note').value,color:selectedColor};if(i<0)notes.push(a);else notes[i]=a;closeBox();tab=phone?-1:3;draw(true);msg('笔记已保存在预览中')}
+function removeNote(i){checkpoint();notes.splice(i,1);closeBox();draw(true)}
+function more(){
+modal('阅读工具',btn('后退','prev()','back')+btn(night?'日间':'夜间','night=!night;closeBox();draw(true)')+btn('放大','scalePage(1.3)')+btn('适合页宽','scalePage(1)')+btn('撤销','undo()')+'<p class="small">APK 还提供表格选字设置、PDF 和 Markdown 导出。</p>'+actions(''))}
+function scalePage(z){zoom=z;closeBox();draw(true)}
+function prev(){if(trail.length)pg=trail.pop();closeBox();draw()}
+function askPage(){modal('跳转到页','<input id="dest" type="number" min="1" max="5" value="'+(pg+1)+'">'+actions(btn('跳转','go(Number($(\'dest\').value)-1)','','solid')))}
+function shelf(){if(origin)end(true);mode="";reading=false;draw()}
+function library(){
+return '<div class="shelf"><div class="bar"><h1 style="flex:1">PDF 书架</h1>'+btn('管理','manage()')+btn('＋ 导入','importHelp()','','solid')+'</div><input style="width:100%;margin:16px 0" placeholder="搜索书名或分类" oninput="filterBooks(this.value)"><div class="bar"><b>我的藏书 · 1 本</b><span class="small">最近阅读 ↓</span></div><div class="books"><button class="book" id="sample" onclick="go(pg)"><div class="cover" style="background:linear-gradient(140deg,#194c46,#237c6c)"><i>CELL ATLAS</i><strong>微观图谱</strong><small>细胞与结构</small><svg viewBox="0 0 196 106">'+Array.from({length:17},(_,i)=>'<ellipse cx="99" cy="53" rx="80" ry="32" transform="rotate('+(i*8-56)+' 99 53)" fill="none" stroke="#bce4cd" stroke-width=".9" opacity=".75"/>').join('')+'<circle cx="97" cy="53" r="11" fill="#f0b969"/></svg></div><b>微观图谱 · 细胞与结构</b><div class="small">'+(pg+1)+' / 5 页　示例</div><progress max="5" value="'+(pg+1)+'"></progress></button></div></div>'}
+function filterBooks(value){$('sample').hidden=!('微观图谱 · 细胞与结构 示例'.includes(value.trim()));$('sample').style.display=$('sample').hidden?'none':'block'}
+function manage(){modal('书架管理','<p>安卓原型支持导入阅读备份、备份进度与笔记。电脑版手动备份可先用随附工具转换。</p>'+actions(btn('重读示例','go(0)','','solid')))}
+function importHelp(){modal('导入 PDF','<p>浏览器只演示示例书的阅读流程。使用 APK 可以从系统文件选择器批量添加 PDF。</p>'+actions(btn('打开示例','go(0)','','solid')))}
+function aside(){
+if(tab<0||full)return '';
+let rows=[titles.map((n,p)=>({n,p})),titles.map((n,p)=>({n,p})),marks,notes,hits][tab];
+return '<aside><div class="cap"><b>'+['目录','缩略图','书签','笔记','搜索结果'][tab]+'</b>'+btn('','panel('+tab+')','close')+'</div><div class="list">'+(rows.map((a,i)=>'<button class="item '+(tab===4?(idx===i?'active current':''):(a.p===pg?'active':''))+'" onclick="'+(tab===4?'result('+i+')':tab===3?'editor('+i+')':'go('+a.p+')')+'"><span>'+(tab===1?'<div style="width:110px;pointer-events:none;border:1px solid #ddd">'+page(a.p)+'</div>':'')+(tab===4?excerpt(a):esc(a.n||a.q))+(a.q&&a.n?'<em>'+esc(a.q)+'</em>':'')+'</span><small>'+(a.p+1)+'</small></button>').join('')||'<p class="small">暂无记录</p>')+'</div></aside>'}
+function draw(preserve=false){
+let y=preserve&&$('wrap')?$('wrap').scrollTop:0,x=preserve&&$('wrap')?$('wrap').scrollLeft:0;
+$('device').className=(phone?'phone ':'')+(night?'night':'');
+$('padBtn').className=phone?'':'on';$('phoneBtn').className=phone?'on':'';
+$('padBtn').innerHTML=icon('pad')+'平板';$('phoneBtn').innerHTML=icon('phone')+'手机';
+if(!reading){$('app').innerHTML=library();return}
+let header='<div class="bar">'+btn('书架','shelf()','back')+'<b>微观图谱 · 细胞与结构</b>'+btn('搜索','search()','search')+btn('更多','more()','more')+'</div><div class="tools">'+['目录','缩略图','书签','笔记','选字','框选'].map((n,i)=>btn(n,i<4?'panel('+i+')':i===4?'choose(\'text\')':'choose(\'area\')',['menu','grid','mark','note','text','area'][i],(i<4&&i===tab||i===4&&mode==='text'||i===5&&mode==='area')?'on':'')).join('')+'</div>';
+let strip=origin?'<div class="strip">'+btn(idx<0?'共 '+hits.length+' 项':(idx+1)+' / '+hits.length,'panel(4)')+btn('上一处','result(idx<0?-1:idx-1)')+btn('下一处','result(idx+1)')+btn('返回原位','end(true)')+btn('从这里读','end(false)')+'</div>':'';
+let bottom='<div class="foot">'+btn('上一页','go(Math.max(0,pg-1))','back')+'<input type="range" min="0" max="4" value="'+pg+'" onchange="go(+this.value)">'+btn((pg+1)+' / 5 ▾','askPage()')+btn('下一页','go(Math.min(4,pg+1))','next')+btn(marks.some(a=>a.p===pg)?'已收藏':'＋书签','keep()','mark')+'</div>';
+$('app').innerHTML=(full?'':header)+(mode?'<div class="panelHint">'+(mode==='text'?'拖动选中文字，松开后写笔记':'在页面上拖出矩形区域')+btn('取消','mode=\'\';draw(true)')+'</div>':'')+'<div class="body">'+aside()+'<div class="pagewrap" id="wrap">'+page(pg)+'</div></div>'+(full?'':strip+bottom);
+let wrap=$('wrap');wrap.firstChild.style.width=(100*zoom)+'%';if(zoom>1)wrap.firstChild.style.maxWidth='none';wrap.scrollTop=y;wrap.scrollLeft=x;
+wire(wrap);
+}
+document.onkeydown=e=>{if(e.key==='Escape'){closeBox();full=false;mode='';draw(true)}else if($('overlay').innerHTML||!reading)return;else if(e.key==='ArrowRight')go(pg+1);else if(e.key==='ArrowLeft')go(pg-1)};
+if(location.hash==='#print'){document.body.innerHTML=titles.map((_,i)=>page(i).replace(/<\/?mark>/g,'')).join('')}else draw();
+</script></body></html>

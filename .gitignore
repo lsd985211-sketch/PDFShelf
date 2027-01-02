@@ -1,8 +1,11 @@
-/deps/
-/third_party/
-/build/release/
-/build/release-root/
-/build/test/
+/windows/deps/
+/windows/third_party/
+/windows/build/release/
+/windows/build/release-root/
+/windows/build/test/
+/android/build/
+/android/vendor/*.aar
+/android/.signing/
 __pycache__/
 *.pyc
 *.dll
@@ -10,6 +13,7 @@ __pycache__/
 *.pdb
 *.log
 *.pdf
+!/android/assets/sample.pdf
 *.sqlite*
 *.zip
 .env

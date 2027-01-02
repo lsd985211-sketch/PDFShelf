@@ -1,0 +1,60 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="cn.pdfshelf.reader" android:versionCode="6" android:versionName="1.0.0">
+ <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+ <application android:theme="@style/Shelf" android:icon="@drawable/book" android:label="PDF 书架" android:allowBackup="false" android:usesCleartextTraffic="false" android:extractNativeLibs="true" android:resizeableActivity="true" android:enableOnBackInvokedCallback="false">
+  <provider android:name=".ImageClip" android:authorities="cn.pdfshelf.reader.clip" android:exported="false" android:grantUriPermissions="true"/>
+  <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <category android:name="android.intent.category.OPENABLE"/>
+    <data android:scheme="content"/>
+    <data android:mimeType="application/pdf"/>
+    <data android:mimeType="application/x-pdf"/>
+    <data android:mimeType="application/acrobat"/>
+    <data android:mimeType="application/vnd.pdf"/>
+   </intent-filter>
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <category android:name="android.intent.category.OPENABLE"/>
+    <data android:scheme="content" android:host="*"/>
+    <data android:pathPattern=".*\\.pdf"/>
+    <data android:pathPattern=".*\\.PDF"/>
+    <data android:pathPattern=".*\\.Pdf"/>
+    <data android:pathPattern=".*\\..*\\.pdf"/>
+    <data android:pathPattern=".*\\..*\\.PDF"/>
+    <data android:pathPattern=".*\\..*\\.Pdf"/>
+    <data android:pathPattern=".*\\..*\\..*\\.pdf"/>
+    <data android:pathPattern=".*\\..*\\..*\\.PDF"/>
+    <data android:pathPattern=".*\\..*\\..*\\.Pdf"/>
+   </intent-filter>
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <category android:name="android.intent.category.OPENABLE"/>
+    <data android:scheme="content" android:host="*"/>
+    <data android:mimeType="application/octet-stream"/>
+    <data android:pathPattern=".*\\.pdf"/>
+    <data android:pathPattern=".*\\.PDF"/>
+    <data android:pathPattern=".*\\.Pdf"/>
+    <data android:pathPattern=".*\\..*\\.pdf"/>
+    <data android:pathPattern=".*\\..*\\.PDF"/>
+    <data android:pathPattern=".*\\..*\\.Pdf"/>
+    <data android:pathPattern=".*\\..*\\..*\\.pdf"/>
+    <data android:pathPattern=".*\\..*\\..*\\.PDF"/>
+    <data android:pathPattern=".*\\..*\\..*\\.Pdf"/>
+   </intent-filter>
+   <intent-filter>
+    <action android:name="android.intent.action.SEND"/>
+    <action android:name="android.intent.action.SEND_MULTIPLE"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <data android:mimeType="application/pdf"/>
+    <data android:mimeType="application/x-pdf"/>
+   </intent-filter>
+  </activity>
+ </application>
+</manifest>
