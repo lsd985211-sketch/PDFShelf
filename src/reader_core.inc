@@ -319,10 +319,61 @@ void ReaderWindow::wheelTick() {
 void ReaderWindow::advanceScrub(long long seq,ScrubSpan span) {
     if (frontSeq!=seq || !fastDrag || !sliderActive || renderReqSeq!=seq) return;
     double elapsed=time_now_s()-span.start;
-    double f=std::clamp((elapsed+.011)/span.duration,0.,1.);
+    double f=std::clamp((elapsed+.008)/span.duration,0.,1.);
     sourceY=std::max(0,-span.delta)+(int)std::lround(span.delta*f);
     invalidate();
-    if (f<1) later(TM_SCRUB_STEP,12,[this,seq,span](){ advanceScrub(seq,span); });
+    if (f<1) {
+        auto next=[this,seq,span](){ advanceScrub(seq,span); };
+        if (scrubTimer.arm(std::min(.011,span.duration*(1-f)))) timers[TM_SCRUB_STEP]=next;
+        else later(TM_SCRUB_STEP,12,next);
+    }
+}
+
+void ReaderWindow::choosePreview(long long ny, double now, double interval, bool continuing) {
+    // Estimate motion in pages per second, with a screen-distance floor
+    // for tall pages at high zoom. Smooth by elapsed time, not report count.
+    const double screens=std::abs(double(ny-y))/viewH;
+    const double travel=std::max(std::abs(position(ny)-position()),screens*.40);
+    const double dt=(!continuing && screens>1.25) ? std::min(interval,.016) : interval;
+    const double rate=travel/dt;
+    if (!continuing) {
+        previewRate=travel/std::max(.008,dt);
+        previewTier=0;
+    } else {
+        double weight=1-std::exp(-dt/.023);
+        previewRate+=(rate-previewRate)*weight;
+    }
+    // A single track jump must not keep the following fine moves blurry.
+    previewRate=std::min(previewRate,200.);
+    // Keep resolution stable around every boundary (two page cache keys).
+    constexpr double slower[]={16,32,60,105}, faster[]={20,40,76,130};
+    while (previewTier<4 && previewRate>faster[previewTier]) ++previewTier;
+    while (previewTier>0 && previewRate<slower[previewTier-1]) --previewTier;
+    int tier=previewTier;
+    // An assist frame may win the race and hide a slow preview decode.
+    // Count a missed position too. Keep the tier across changes of page
+    // aspect ratio, so alternating portrait/landscape pages reuse the cache.
+    if (continuing && frontSeq<renderReqSeq && now-lastPreview>.068)
+        previewBusyUntil=now+.55;
+    const bool busy=now<previewBusyUntil;
+    if (busy && tier<4) ++tier;
+    // Bound portrait / high-DPI previews too. Oversized preview rasters
+    // otherwise cause the preview worker to shut down for the whole book.
+    // Drop at most one tier under load. A slower drag then retains at
+    // least the resolution of the next faster tier under light load.
+    constexpr int caps[]={2560,1408,1280,1088,896};
+    constexpr double scale[]={1.,.82,.69,.57,.48};
+    const int budget=(int)std::sqrt(4490000.*viewW/viewH);
+    previewWidth=std::max(1,std::min({caps[tier],budget,
+        std::max(640,(int)std::lround(viewW*scale[tier])),viewW}));
+    conserveScrub=pressure.low();
+#ifdef PDFSHELF_TEST
+    conserveScrub=conserveScrub || testScrubPressure;
+#endif
+    // A small contiguous viewport can still animate without holding two
+    // full-page rasters or starting a second simultaneous decode.
+    if (conserveScrub) previewWidth=std::min(previewWidth,1120);
+    cacheScrub=previewTier<=1 && travel<.85 && !conserveScrub;
 }
 
 void ReaderWindow::sliderMoveTo(double frac) {
@@ -340,6 +391,7 @@ void ReaderWindow::sliderMoveTo(double frac) {
         lastPreview = now;
     }
     if (!sliderActive) {
+        previewBusyUntil=lastSlowPreview=0;
         if (!previewThread.joinable() && usePreview) {
             try { previewThread = std::thread([this]() { previewLoop(); }); }
             catch (...) { usePreview = false; }
@@ -359,20 +411,17 @@ void ReaderWindow::sliderMoveTo(double frac) {
         cancelTimer(TM_AUTO);
     }
     const double interval=std::clamp(now-previewTime,.001,.15);
-    // A jump after a pause has no reliable velocity sample yet.
-    double sample=!continuing && std::abs(ny-y)>viewH*1.25 ? std::min(interval,.016) : interval;
-    double rate=std::abs(position(ny)-position())/std::max(.008,sample);
-    previewRate=continuing ? previewRate*.36+rate*.64 : rate;
+    choosePreview(ny,now,interval,continuing);
     previewTime=now;
-    // Quality hysteresis prevents small timing variations from repeatedly
-    // dropping both cached pages when the hand is moving at a steady pace.
-    bool fine=previewRate<(continuing && previewWidth==2048 ? 20 : 17);
-    bool medium=previewRate<(continuing && previewWidth==1408 ? 42 : 35);
-    previewWidth=fine?2048:medium?1408:previewRate<96?1120:896;
+    bool fine=previewTier==0;
     scrubSpan={};
     long long dy=ny-y;
-    if (fine && interval>=.026 && viewW<=2048 &&
-        std::abs(dy)<=viewH*1.25 && (viewH+std::abs(dy))*viewW<=4500000 &&
+    const long long oldY=y;
+    const double oldBadge=badgeY;
+    const bool hadBadge=badgeShown;
+    // Span coordinates stay in document pixels even on a scaled preview.
+    if (fine && interval>=.023 && std::abs(dy)<=viewH*1.6 &&
+        (viewH+std::abs(dy))*previewWidth*double(previewWidth)/viewW<=(conserveScrub ? 1800000 : 4490000) &&
         front && bufferTop+sourceY==y && bufferWidth==pageWidth && bufferLeft==x) {
         scrubSpan={(int)dy,now,std::clamp(interval*.82,.024,.050)};
     }
@@ -387,9 +436,16 @@ void ReaderWindow::sliderMoveTo(double frac) {
     badgeShown = true;
     badgeY = std::max(35.0, std::min((double)H - 35, (double)H * (double)y / (double)std::max(1LL, extent)));
     // Repaint the page when the worker delivers pixels, not at mouse polling rate.
-    RECT strip{std::max(0, viewW - uipx(320)), 0, W, H};
+    // Only the thumb and its label move until a new raster is ready.
+    const int th=thumbHeight(), margin=uipx(22);
+    const double track=(H-th)/double(std::max(1LL,maxY));
+    const int a=(int)(std::min(oldY,y)*track);
+    const int b=(int)(std::max(oldY,y)*track)+th;
+    const int lowBadge=(int)(hadBadge ? std::min(oldBadge,badgeY) : badgeY);
+    const int highBadge=(int)(hadBadge ? std::max(oldBadge,badgeY) : badgeY);
+    RECT strip{std::max(0,viewW-uipx(320)),std::min(a-1,lowBadge-margin),W,std::max(b+1,highBadge+margin)};
     InvalidateRect(hwnd, &strip, FALSE);
-    later(TM_SLIDER, fine ? 150 : 105, [this]() {
+    later(TM_SLIDER, fine ? 108 : 78, [this]() {
         if (sliderActive && fastDrag) {
             fastDrag = false;
             request(false, -1, false, true);
@@ -399,7 +455,7 @@ void ReaderWindow::sliderMoveTo(double frac) {
 
 void ReaderWindow::sliderDone() {
     cancelTimer(TM_SCRUB_STEP);
-    if (frontLow && buffered && frontSeq==renderReqSeq && front && y>=bufferTop && y+viewH<=bufferTop+front->h)
+    if (frontLow && buffered && frontSeq==renderReqSeq && front && y>=bufferTop)
         sourceY=(int)(y-bufferTop);
     draggingSlider = false;
     if (!sliderActive) {
@@ -626,12 +682,12 @@ void ReaderWindow::request(bool low, int predictPage, bool moving, bool settleSl
     }
     renderReqSeq = r.seq;
     r.bands = bandsFor(r.y,r.viewH);
-    r.cachePage=fastDrag && low && previewWidth>=1408;
-    if (r.cachePage && scrubSpan.delta) {
+    r.cachePage=fastDrag && low && cacheScrub;
+    if (fastDrag && low && scrubSpan.delta) {
         r.span=scrubSpan;
         r.spanBands=bandsFor(y-std::max(0,r.span.delta),viewH+std::abs(r.span.delta));
     }
-    if (r.cachePage && r.bands.size()==1) {
+    if (r.cachePage && r.bands.size()==1 && previewRate<24) {
         int next = r.bands.front().page + direction;
         if (next >= 0 && next < count)
             r.nextBand = {next,0,heights[next]};
@@ -647,7 +703,7 @@ void ReaderWindow::request(bool low, int predictPage, bool moving, bool settleSl
         r.scrub = fastDrag && low && usePreview;
         // A complex page can occupy PDFium for several input intervals.
         // Let the otherwise idle renderer cover a newer position only then.
-        r.assist=r.scrub && (previewRecycling || (previewTime-lastPreview>.026 && frontSeq+1<r.seq)) &&
+        r.assist=r.scrub && !conserveScrub && (previewRecycling || (previewTime-lastPreview>.050 && frontSeq+1<r.seq)) &&
                  std::thread::hardware_concurrency()>=4;
         // Retain just the final exact preview while the sharp pass starts.
         // A new request cancels it. The preview worker deduplicates by seq.
@@ -769,7 +825,12 @@ void ReaderWindow::onFrame(std::unique_ptr<FrameMsg> msg) {
     if (fastDrag) {
         if (!msg->low || msg->seq < previewFloor) return;
         lastPreview = time_now_s();
-
+        // Only the preview worker measures the cost of its own resolution.
+        // Hold a lighter tier through short runs of cached frames.
+        if (msg->preview && msg->cost>.020) {
+            if (msg->cost>.050 || lastPreview-lastSlowPreview<.30) previewBusyUntil=lastPreview+.55;
+            lastSlowPreview=lastPreview;
+        }
     } else if (msg->seq != renderReqSeq) {
         if (msg->low) {
             bool turning=timers.count(TM_TURN) && msg->seq>=turnFloor &&

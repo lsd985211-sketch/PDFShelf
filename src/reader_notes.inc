@@ -626,6 +626,51 @@ void ReaderWindow::searchSelection() {
     keywordInput.selectAll();
 }
 
+// Use page-relative coordinates at every zoom. The explicit context menu
+// also accepts decorative fragments and large background images.
+const PdfImageBox *ReaderWindow::illustrationAt(int p, double u, double v, bool direct) const {
+    auto layer = layers.find(p);
+    if (layer == layers.end()) return nullptr;
+    const PdfImageBox *best = nullptr;
+    double bestArea = 2.0;
+    for (const auto &box : layer->second.images) {
+        if (u < box.a || u > box.x || v < box.b || v > box.y) continue;
+        double w = box.x - box.a, h = box.y - box.b, area = w*h;
+        if (direct && (w < .04 || h < .025 || area < .003 || area >= .78 ||
+                       (w > .93 && h > .72))) continue;
+        if (area < bestArea) { best = &box; bestArea = area; }
+    }
+    return best;
+}
+
+void ReaderWindow::openIllustration(int p, PdfImageBox box) {
+    cancelTimer(TM_TAP);
+    cancelBarReveal();
+    if (!openingIllustration.expired() || photoViewer) return;
+    auto img = std::make_shared<Img>();
+    openingIllustration = img;
+    runBg(1, [this, h=hwnd, p, b=box, pw=pageWidth, img](PdfDoc &doc) {
+        try {
+            // Keep page transforms, clipping and labels, with enough pixels
+            // for the source image even when the reader is zoomed out.
+            auto size = doc.pages().at(p);
+            double w = b.x-b.a, ht = (b.y-b.b)*size.h/size.w;
+            double pixels = std::min(8000000.0, std::max(b.sourcePixels, w*ht*pw*pw));
+            double width = std::min(std::sqrt(pixels/(w*ht)), 30000.0/std::max(w,ht));
+            *img = doc.render_crop(p, b.a, b.b, b.x, b.y, width);
+        } catch (...) {}
+        if (!alive->load()) return;
+        auto fn = new std::function<void()>([this, img, p]() {
+            if (closed || hidden || switching || photoViewer || !IsWindowEnabled(hwnd)) return;
+            if (img->empty()) { say(L"插图渲染失败，请重试"); return; }
+            photoViewer = PhotoViewer::openIllustration(hwnd, std::move(*img), p+1, [this]() { viewerClosed(); });
+            if (photoViewer) EnableWindow(hwnd, FALSE);
+            else say(L"无法打开插图");
+        });
+        if (!PostMessageW(h, BM_BG_TASK, 0, (LPARAM)fn)) delete fn;
+    });
+}
+
 void ReaderWindow::contextMenu(int mx, int my) {
     if (edges.empty()) return;
     if (panel != PanelKind::None && PtInRect(&panelRect, {mx, my})) {
@@ -705,18 +750,10 @@ void ReaderWindow::contextMenu(int mx, int my) {
         if (auto id=starAt({mx,my})) { hitNote=*id; hitStar=true; }
         else if (auto n=noteAt({mx,my})) { hitNote=n->id; hitStar=n->starred; }
     }
-    PdfImageBox hitImg{};
-    bool hasImg = false;
-    auto lit = layers.find(p);
-    if (lit != layers.end()) {
-        double bestArea = 1e9;
-        for (auto &b : lit->second.images) {
-            if (b.a <= uu && uu <= b.x && b.b <= vv && vv <= b.y) {
-                double area = (b.x - b.a) * (b.y - b.b);
-                if (area < bestArea) { bestArea = area; hitImg = b; hasImg = true; }
-            }
-        }
-    }
+    const auto *image = illustrationAt(p, uu, vv, false);
+    const bool hasImg = image != nullptr;
+    // A popup runs a nested message loop, so never carry a layer pointer across it.
+    const PdfImageBox hitImg = image ? *image : PdfImageBox{};
     std::vector<MenuItem> items;
     std::optional<Note> clicked;
     if (!hitNote.empty()) {
@@ -758,31 +795,7 @@ void ReaderWindow::contextMenu(int mx, int my) {
         else if (cmd == 715) copyText(clicked->note,L"批注已复制");
         else if (cmd == 712) toggleNoteVisibility(hitNote);
         else if (cmd == 713) deleteNote(*clicked);
-        else if (cmd == 723) {
-            if (!openingIllustration.expired() || photoViewer) return;
-            auto img = std::make_shared<Img>();
-            openingIllustration = img;
-            runBg(1, [this, h=hwnd, p, b=hitImg, pw=pageWidth, img](PdfDoc &doc) {
-                try {
-                    // Keep page transforms, clipping and labels, with enough pixels
-                    // for the source image even when the reader is zoomed out.
-                    auto size = doc.pages().at(p);
-                    double w = b.x-b.a, ht = (b.y-b.b)*size.h/size.w;
-                    double pixels = std::min(8000000.0, std::max(b.sourcePixels, w*ht*pw*pw));
-                    double width = std::min(std::sqrt(pixels/(w*ht)), 30000.0/std::max(w,ht));
-                    *img = doc.render_crop(p, b.a, b.b, b.x, b.y, width);
-                } catch (...) {}
-                if (!alive->load()) return;
-                auto fn = new std::function<void()>([this, img, p]() {
-                    if (closed || hidden || photoViewer || !IsWindowEnabled(hwnd)) return;
-                    if (img->empty()) { say(L"插图渲染失败，请重试"); return; }
-                    photoViewer = PhotoViewer::openIllustration(hwnd, std::move(*img), p+1, [this]() { viewerClosed(); });
-                    if (photoViewer) EnableWindow(hwnd, FALSE);
-                    else say(L"无法打开插图");
-                });
-                if (!PostMessageW(h, BM_BG_TASK, 0, (LPARAM)fn)) delete fn;
-            });
-        }
+        else if (cmd == 723 && hasImg) openIllustration(p, hitImg);
         else if (cmd == 720 || cmd == 721) {
             PdfImageBox b = hitImg;
             bool save = cmd == 721;

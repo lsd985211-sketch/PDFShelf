@@ -251,3 +251,4 @@ void ReaderWindow::paintCards(HDC dc) {
         }
     }
 }
+

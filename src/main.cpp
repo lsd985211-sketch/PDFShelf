@@ -29,13 +29,13 @@ static void sync_installed_version() {
     wchar_t cur[64]; sz = sizeof(cur); type = 0;
     std::wstring curS;
     if (RegQueryValueExW(key, L"DisplayVersion", nullptr, &type, (LPBYTE)cur, &sz) == ERROR_SUCCESS) curS = cur;
-    if (curS != L"2.4.1") {
-        RegSetValueExW(key, L"DisplayVersion", 0, REG_SZ, (const BYTE *)L"2.4.1", (DWORD)((wcslen(L"2.4.1") + 1) * sizeof(wchar_t)));
+    if (curS != L"2.4.3") {
+        RegSetValueExW(key, L"DisplayVersion", 0, REG_SZ, (const BYTE *)L"2.4.3", (DWORD)((wcslen(L"2.4.3") + 1) * sizeof(wchar_t)));
         wchar_t label[512]; sz = sizeof(label); type = 0;
         if (RegQueryValueExW(key, L"DisplayName", nullptr, &type, (LPBYTE)label, &sz) == ERROR_SUCCESS) {
             std::wstring l = label;
             if (l.rfind(L"PDF 书架", 0) == 0 && !curS.empty() && l.size() > curS.size() && l.compare(l.size() - curS.size(), curS.size(), curS) == 0) {
-                l = l.substr(0, l.size() - curS.size()) + L"2.4.1";
+                l = l.substr(0, l.size() - curS.size()) + L"2.4.3";
                 RegSetValueExW(key, L"DisplayName", 0, REG_SZ, (const BYTE *)l.c_str(), (DWORD)((l.size() + 1) * sizeof(wchar_t)));
             }
         }

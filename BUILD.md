@@ -53,6 +53,8 @@ python -B tests/reader_actions.py
 python -B tests/record_safety.py
 ```
 
+连续翻页和滚动条测试也使用独立桌面。运行 `python -B tests/scrub_quality.py` 可自动生成测试书，检查同一次拖动内的加速、减速、停顿、反向和松手定位。也可以传入 417 页纵向测试书，用同一文件运行 `tests/key_turns.py`、`tests/slider_motion.py` 和 `tests/scrub.py`。后者报告实际页面绘制次数、预览宽度、最长更新间隔和恢复清晰画面的耗时。
+
 快捷方式测试只操作测试版的临时 `TestDesktop`。通知测试需要登录会话内的 Windows 外壳服务，使用同一桌面上的隐藏书架窗口接收事件。操作测试在独立桌面验证右键创建、重名保护、切书、重新打开与长中文文件名。
 
 ## 安装器与离线运行库

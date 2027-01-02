@@ -162,3 +162,4 @@ finally:
     for h,cls,_,_ in windows():
         if cls.startswith('PDFShelf.'):g.PostMessage(h,16,0,0)
     time.sleep(.25)
+

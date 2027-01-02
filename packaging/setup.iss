@@ -5,8 +5,8 @@
 [Setup]
 AppId={{40BC776B-38A7-4EB9-978A-476CE38C63E8}
 AppName=PDF 书架
-AppVersion=2.4.1
-VersionInfoVersion=2.4.1.0
+AppVersion=2.4.3
+VersionInfoVersion=2.4.3.0
 DefaultDirName={localappdata}\Programs\PDFShelf
 DefaultGroupName=PDF 书架
 DisableProgramGroupPage=yes
@@ -22,7 +22,7 @@ WizardStyle=modern
 SetupIconFile=..\assets\pdf-shelf.ico
 UninstallDisplayIcon={app}\{#Exe}
 OutputDir={#ReleaseRoot}\out
-OutputBaseFilename=PDFShelf-Setup-2.4.1-win-x64
+OutputBaseFilename=PDFShelf-Setup-2.4.3-win-x64
 ChangesAssociations=yes
 CloseApplications=no
 RestartApplications=no

@@ -79,7 +79,10 @@ class PreviewEngine {
                 int last = filters(obj)-1;
                 if (last>=0 && filter(obj,last,name,sizeof(name))==10) {
                     if (!memcmp(name,"JPXDecode",10)) return (int)std::min(2048u,w/2);
-                    if (!depth && n<=3 && !memcmp(name,"DCTDecode",10)) jpegScan = true;
+                    // Avoid a second document and an extra full-page RGB
+                    // conversion for upright JPEGs. Keep the rotated fast path.
+                    if (!depth && n<=3 && !memcmp(name,"DCTDecode",10) &&
+                        (w>h)!=(width(page)>height(page))) jpegScan = true;
                 }
             }
         }
@@ -288,7 +291,7 @@ void ReaderWindow::previewLoop() {
                     fm->top=req.y; fm->cost=cost; fm->seq=req.seq; fm->span=req.span;
                     fm->pageWidth=req.pageWidth; fm->left=req.xoff;
                     fm->buffered=req.span.delta!=0;
-                    fm->low = true; fm->raster = std::move(raster);
+                    fm->low = true; fm->preview=true; fm->raster = std::move(raster);
                     if (!PostMessageW(hwnd, BM_FRAME, 0, (LPARAM)fm)) delete fm;
                 }
                 if (engine.decodedCount()>=(req.previewWidth<=1120 ? 144 : 96)) {

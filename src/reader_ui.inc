@@ -583,6 +583,17 @@ void ReaderWindow::paintPage(HDC dc) {
         b.biSize = sizeof(b); b.biWidth = front->w; b.biHeight = -front->h; b.biPlanes = 1; b.biBitCount = front->bpp; b.biCompression = BI_RGB;
         if (zoomPreview.visible && paintZoomPreview(dc,pixels,bmi)) return;
         int dstW = viewW, dstH = viewH;
+        if (frontLow && buffered && front->w<dstW) {
+            // Crop the original contiguous preview, then scale just this
+            // viewport. Never stretch a margin into the visible page.
+            const double k=double(front->w)/dstW;
+            int rows=std::clamp((int)std::lround(dstH*k),1,front->h);
+            int first=std::clamp((int)std::lround(sourceY*k),0,front->h-rows);
+            b.biHeight=-rows;
+            StretchDIBits(dc,0,0,dstW,dstH,0,0,front->w,rows,
+                          pixels+(size_t)first*front->stride,&bmi,DIB_RGB_COLORS,SRCCOPY);
+            return;
+        }
         bool liveSelection=drag.mode==DragMode::Text || drag.mode==DragMode::Area;
         if ((buffered || (liveSelection && front->w==dstW && front->h==dstH)) &&
             sourceX + dstW <= front->w && sourceY + dstH <= front->h) {
@@ -1681,6 +1692,9 @@ LPCWSTR ReaderWindow::cursorAt(POINT pt) {
     if (layer==layers.end()) return IDC_ARROW;
     for (const auto &lk:layer->second.links)
         if (lk.a<=u && u<=lk.x && lk.b<=v && v<=lk.y) return IDC_HAND;
+    if (!selection.active && cards.empty() && GetKeyState(VK_SHIFT)>=0 &&
+        GetKeyState(VK_CONTROL)>=0 && GetKeyState(VK_MENU)>=0 && GetKeyState(VK_MBUTTON)>=0 &&
+        illustrationAt(p,u,v,true)) return IDC_HAND;
     int line,ch;
     return GetKeyState(VK_MBUTTON)>=0 && GetKeyState(VK_SHIFT)>=0 &&
            pdf_pick(layer->second.lines,u,v,true,line,ch) ? IDC_IBEAM : IDC_ARROW;
@@ -1780,13 +1794,18 @@ void ReaderWindow::pressButton(int id, bool hold) {
         case 21: case 22: stepHit(id==21?-1:1); break;
     }
     if (heldButton==id && canRepeat(id)) {
-        int interval=(id==ZoomOut || id==ZoomIn) ? 65 : 105;
-        later(TM_BUTTON_REPEAT,hold?360:interval,[this](){repeatButton();});
+        const bool paging=id==6 || id==7;
+        int interval=paging ? pagePeriodMs : (id==ZoomOut || id==ZoomIn) ? 65 : 105;
+        later(TM_BUTTON_REPEAT,hold ? (paging ? holdDelayMs : 360) : interval,[this](){repeatButton();});
     }
 }
 void ReaderWindow::repeatButton() {
     if (!heldButton) return;
     if (GetCapture()!=hwnd || !canRepeat(heldButton)) { stopButton(); return; }
+    if ((heldButton==6 || heldButton==7) && !pageReady(time_now_s())) {
+        later(TM_BUTTON_REPEAT,32,[this](){repeatButton();});
+        return;
+    }
     pressButton(heldButton,false);
 }
 void ReaderWindow::stopButton() {
@@ -2049,6 +2068,8 @@ void ReaderWindow::mouseDown(int mx, int my, bool middle, WPARAM w) {
     else drag.mode = DragMode::Pan;
     drag.startPage = p; drag.startLine = sl; drag.startChar = sc; drag.startU = uu; drag.startV = vv;
     drag.dismissed = dismissing || middle || shift;
+    drag.plainLeft = !drag.dismissed && !cropMode && !(w & (MK_CONTROL | MK_MBUTTON | MK_RBUTTON)) &&
+                     GetKeyState(VK_MENU)>=0;
     if (cropMode || textStart)
         selection.color=annotationColors.initial(cropMode,cropMode?"sky":"gold");
     SetCapture(hwnd);
@@ -2234,7 +2255,7 @@ void ReaderWindow::mouseMove(int mx, int my) {
     }
 }
 
-void ReaderWindow::mouseUp(int mx, int my) {
+void ReaderWindow::mouseUp(int mx, int my, bool leftRelease) {
     cancelTimer(TM_EDGE);
     if (drag.mode == DragMode::Slider || draggingSlider) {
         if (my != drag.y) mouseMove(mx, my);
@@ -2263,6 +2284,8 @@ void ReaderWindow::mouseUp(int mx, int my) {
     DragMode mode = drag.mode;
     bool moved = drag.moved;
     bool dismissed = drag.dismissed;
+    const bool clickImage = leftRelease && drag.plainLeft && GetCapture()==hwnd &&
+                            std::hypot(mx-drag.x,my-drag.y)<4 && mx>=0 && mx<viewW && my>=0 && my<viewH;
     drag.mode = DragMode::None;
     cancelTimer(TM_EDGE);
     ReleaseCapture();
@@ -2302,6 +2325,15 @@ void ReaderWindow::mouseUp(int mx, int my) {
         }
     }
     if (GetTickCount64() - drag.began <= 420) {
+        // An image can have a selectable text overlay. Resolve a short click
+        // only after drag, crop, dismissal, annotation and link handling.
+        if (clickImage && p==drag.startPage && drag.sx==x && drag.sy==y) {
+            const auto *box=illustrationAt(p,uu,vv,true);
+            if (box && box==illustrationAt(p,drag.startU,drag.startV,true)) {
+                openIllustration(p,*box);
+                return;
+            }
+        }
         later(TM_TAP, 240, [this]() {
             if (drag.mode == DragMode::None && !originValid && panel == PanelKind::None && cards.empty() && !selection.active && !cropMode && barMode == BarMode::Normal) {
                 showBar(true);
@@ -2337,7 +2369,7 @@ void ReaderWindow::mouseWheel(int delta, int sx, int sy, WPARAM w) {
     wheel(delta, (w & MK_CONTROL) != 0, pt.x, pt.y);
 }
 
-void ReaderWindow::keyDown(WPARAM w) {
+void ReaderWindow::keyDown(WPARAM w, bool repeat) {
     if (edges.empty()) return;
     bool ctrl = GetKeyState(VK_CONTROL) < 0;
     bool alt = GetKeyState(VK_MENU) < 0;
@@ -2431,6 +2463,14 @@ void ReaderWindow::keyDown(WPARAM w) {
     if (ctrl && (w == '0' || w == VK_NUMPAD0)) { layout(viewW, viewH, 100, std::nullopt); return; }
     if (ctrl && (w == VK_OEM_PLUS || w == VK_ADD || w == VK_OEM_MINUS || w == VK_SUBTRACT)) { zoomBy((w == VK_OEM_PLUS || w == VK_ADD) ? 10 : -10); return; }
     if (w == VK_SPACE || w == VK_F11) { if (!ctrl) toggleFull(); return; }
+    // Route panels, search, edits and history first. Bit 30 distinguishes
+    // typematic events from deliberate taps, including quick reversals.
+    if (w==VK_PRIOR || w==VK_NEXT || (!ctrl && (w==VK_LEFT || w==VK_RIGHT))) {
+        const double now=time_now_s();
+        if (repeat && (w!=pagingKey || now<nextKeyPage || !pageReady(now))) return;
+        pagingKey=w;
+        nextKeyPage=now+(repeat ? pagePeriodMs : holdDelayMs)*.001;
+    }
     if (w == VK_LEFT || w == VK_RIGHT) {
         if (ctrl) return;
         turn(w == VK_RIGHT ? 1 : -1); return;
@@ -2582,10 +2622,13 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         case WM_KILLFOCUS: rw->zoomRemainder=0; [[fallthrough]];
         case WM_CANCELMODE: case WM_ENTERSIZEMOVE: case WM_NCLBUTTONDOWN:
         case WM_NCRBUTTONDOWN: case WM_NCLBUTTONDBLCLK:
+            rw->pagingKey=0;
             rw->stopButton();
             rw->cancelBarReveal();
+            if (rw->draggingSlider && GetCapture()==h) ReleaseCapture();
             break;
         case WM_LBUTTONDOWN: {
+            rw->pagingKey=0;
             const auto before = rw->barMode;
             rw->mouseDown(GET_X_LPARAM(l), GET_Y_LPARAM(l), false, w);
             rw->changedToolsOnClick = before != rw->barMode;
@@ -2613,7 +2656,8 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 return 0;
             }
             bool pan = rw->drag.mode == DragMode::Pan && rw->drag.moved;
-            rw->mouseUp(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            rw->mouseUp(GET_X_LPARAM(l), GET_Y_LPARAM(l),
+                        msg==WM_LBUTTONUP && !(w & (MK_SHIFT | MK_CONTROL | MK_MBUTTON | MK_RBUTTON)));
             if (pan && IsWindow(h)) {
                 POINT pt{};
                 if (GetCursorPos(&pt) && WindowFromPoint(pt)==h && ScreenToClient(h,&pt)) {
@@ -2660,8 +2704,9 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_XBUTTONDOWN: rw->stopButton(); if (HIWORD(w) == XBUTTON1) rw->back(false); else if (HIWORD(w) == XBUTTON2) rw->back(true); return 0;
-        case WM_MOUSEWHEEL: rw->stopButton(); rw->mouseWheel(GET_WHEEL_DELTA_WPARAM(w), GET_X_LPARAM(l), GET_Y_LPARAM(l), w); return 0;
+        case WM_MOUSEWHEEL: rw->pagingKey=0; rw->stopButton(); rw->mouseWheel(GET_WHEEL_DELTA_WPARAM(w), GET_X_LPARAM(l), GET_Y_LPARAM(l), w); return 0;
         case WM_KEYUP:
+            if (rw->pagingKey==w) rw->pagingKey=0;
             if (w==VK_CONTROL || w==VK_LCONTROL || w==VK_RCONTROL) rw->zoomRemainder=0;
             // Windows supplies autorepeat. Key-up only requests the sharp
             // landing page, never another turn or a second repeat timer.
@@ -2672,9 +2717,10 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             [[fallthrough]];
         case WM_KEYDOWN:
             rw->stopButton();
+            if (w!=rw->pagingKey) rw->pagingKey=0;
             // A held Esc dismissing a dialog must not repeat into reader exit.
             if ((l & (1LL<<30)) && (w==VK_ESCAPE || w==VK_TAB || w==VK_F6 || (w=='B' && GetKeyState(VK_CONTROL)<0))) return 0;
-            rw->keyDown(w); return 0;
+            rw->keyDown(w,(l & (1LL<<30))!=0); return 0;
         case WM_TIMER: {
             if (w == TM_OPEN_VISIT) {
                 KillTimer(h, TM_OPEN_VISIT);
@@ -2925,6 +2971,8 @@ static LRESULT CALLBACK reader_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
                 case 211: return rw->noText;
                 case 212: return rw->resumeBusy;
                 case 213: return rw->notesPanelTotal;
+                case 214: rw->testScrubPressure=l!=0; return 1;
+                case 215: return rw->cacheScrub;
                 case 204: return rw->layers.count(rw->currentPage()) && rw->pageNotes.count(rw->currentPage());
                 case 205: return rw->paperPixels.empty() ? 0 : (LRESULT)std::hash<std::string_view>{}(std::string_view((const char*)rw->paperPixels.data(),rw->paperPixels.size()));
                 case 160:
@@ -3127,13 +3175,18 @@ void ReaderWindow::runMessageLoop() {
     for (;;) {
         // A sent message can arm or cancel the timer too. Recheck after
         // PeekMessage even if it only dispatched synchronous messages.
-        HANDLE handles[2];
+        HANDLE handles[3];
         DWORD n = 0;
+        if (scrubTimer.armed) handles[n++] = scrubTimer.handle;
+        const DWORD panIndex=n;
         if (panTimer.armed) handles[n++] = panTimer.handle;
         if (wheelTimer.armed) handles[n++] = wheelTimer.handle;
         DWORD wake = MsgWaitForMultipleObjectsEx(n, n ? handles : nullptr,
                                                 INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if (n && wake == WAIT_OBJECT_0 && panTimer.armed) {
+        if (n && wake==WAIT_OBJECT_0 && scrubTimer.armed) {
+            scrubTimer.armed=false;
+            onTimer(TM_SCRUB_STEP);
+        } else if (n && wake == WAIT_OBJECT_0+panIndex && panTimer.armed) {
             panTimer.armed = false;
             panTo(lastMx, lastMy);
             // WM_PAINT otherwise waits for the input queue to drain.
@@ -3142,6 +3195,10 @@ void ReaderWindow::runMessageLoop() {
             wheelTimer.armed = false;
             onTimer(TM_WHEEL);
         } else if (wake == WAIT_FAILED) {
+            if (scrubTimer.armed) {
+                scrubTimer.cancel();
+                onTimer(TM_SCRUB_STEP);
+            }
             if (panTimer.armed) {
                 panTimer.cancel();
                 panTo(lastMx, lastMy);

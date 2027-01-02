@@ -47,7 +47,7 @@ struct ScrubSpan {
 struct FrameMsg {
     ScrubSpan span;
     long long seq = 0;
-    bool low = false;
+    bool low = false, preview = false;
     long long top = 0;
     int left = 0, pageWidth = 0;
     bool buffered = false;
@@ -239,6 +239,7 @@ struct DragState {
     ULONGLONG began = 0;
     bool textStart = false;
     bool includeTables = false;
+    bool plainLeft = false;
 };
 
 struct UndoEntry {
@@ -323,7 +324,7 @@ struct ReaderWindow {
             armed = SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE) != FALSE;
             return armed;
         }
-    } wheelTimer, panTimer;
+    } wheelTimer, panTimer, scrubTimer;
     HMONITOR panMonitor = nullptr;
     double panInterval = 1./120, lastPanTime = 0;
     void panTo(int mx, int my);
@@ -369,6 +370,13 @@ struct ReaderWindow {
     long long previewFloor = 0;
     double lastPreview = 0;
     double previewRate = 0, previewTime = 0;
+    double previewBusyUntil = 0, lastSlowPreview = 0;
+    int previewTier = 0;
+    bool cacheScrub = false, conserveScrub = false;
+#ifdef PDFSHELF_TEST
+    bool testScrubPressure = false;
+#endif
+    void choosePreview(long long ny, double now, double interval, bool continuing);
     ScrubSpan scrubSpan;
     void advanceScrub(long long seq,ScrubSpan span);
     std::atomic<bool> previewRecycling{false};
@@ -381,6 +389,13 @@ struct ReaderWindow {
     int direction = 1;
     double lastMove = 0;
     double savedLastTurn = 0;
+    // Repeated page commands should leave time to recognise each page.
+    static constexpr int holdDelayMs = 420, pagePeriodMs = 250;
+    WPARAM pagingKey = 0;
+    double nextKeyPage = 0;
+    bool pageReady(double now) const {
+        return (frontSeq==renderReqSeq && !frontLow) || now-lastMove>=.750;
+    }
     struct Pressure {
         HANDLE event=CreateMemoryResourceNotification(LowMemoryResourceNotification);
         ~Pressure(){if(event) CloseHandle(event);}
@@ -649,6 +664,7 @@ struct ReaderWindow {
     }
     void later(UINT id, int ms, std::function<void()> fn);
     void cancelTimer(UINT id) {
+        if (id==TM_SCRUB_STEP) scrubTimer.cancel();
         if (id == TM_WHEEL) {
             wheelTimer.cancel();
             // A mode change can cancel the next frame outside thumbStop().
@@ -802,6 +818,8 @@ struct ReaderWindow {
     void openUrl(const std::string &url);
     void beginArea();
     void searchSelection();
+    const PdfImageBox *illustrationAt(int p, double u, double v, bool direct) const;
+    void openIllustration(int p, PdfImageBox box);
     void contextMenu(int mx, int my);
     void copySelection(bool save);
     void copyText(const std::string &text,const wchar_t *success) {
@@ -819,9 +837,9 @@ struct ReaderWindow {
     void paintTip(HDC dc);
     void mouseDown(int mx, int my, bool middle, WPARAM w);
     void mouseMove(int mx, int my);
-    void mouseUp(int mx, int my);
+    void mouseUp(int mx, int my, bool leftRelease = false);
     void mouseWheel(int delta, int sx, int sy, WPARAM w);
-    void keyDown(WPARAM w);
+    void keyDown(WPARAM w, bool repeat=false);
     void onTimer(UINT_PTR id);
     void onSize(int w, int h);
     void onClose();
