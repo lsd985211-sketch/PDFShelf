@@ -2,10 +2,14 @@
 
 在 Windows 和 Android 上读教材、查资料、做批注。查完别的章节，一键回到刚才读的那一行；看到插图，单击就能放大。进度、书签和笔记保存在本机，原 PDF 保持不变。
 
-| 平台 | 版本 | 下载 |
+**[下载最新版](https://github.com/lsd985211-sketch/PDFShelf/releases/latest)**　·　[更新记录](https://github.com/lsd985211-sketch/PDFShelf/releases)　·　[Windows 使用指南](windows/docs/usage.md)　·　[Android 说明](android/README.md)
+
+最新发行页同时提供两个平台的安装包：
+
+| 平台 | 安装包 | 同页其他文件 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | 2.4.3 | [安装包](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.4.3/PDFShelf-Setup-2.4.3-win-x64.exe) · [SHA-256](https://github.com/lsd985211-sketch/PDFShelf/releases/download/v2.4.3/SHA256SUMS.txt) |
-| Android 8.0 及以上 | 1.0.0 | [APK](https://github.com/lsd985211-sketch/PDFShelf/releases/download/android-v1.0.0/PDFShelf-Android-1.0.0.apk) · [源码包](https://github.com/lsd985211-sketch/PDFShelf/releases/download/android-v1.0.0/PDFShelf-Android-1.0.0-source.zip) · [SHA-256](https://github.com/lsd985211-sketch/PDFShelf/releases/download/android-v1.0.0/SHA256SUMS.txt) |
+| Windows 10 / 11 x64 | `PDFShelf-Setup-*-win-x64.exe` | SHA-256 校验文件 |
+| Android 8.0 及以上 | `PDFShelf-Android-*.apk` | 源码包、SHA-256 校验文件 |
 
 两个平台都支持覆盖安装，阅读进度、书签、批注和书架数据会保留。换电脑或换手机前请另行复制原书；阅读数据备份只包含进度、书签和批注等内容。
 
