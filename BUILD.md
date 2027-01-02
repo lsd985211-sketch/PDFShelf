@@ -11,6 +11,6 @@ Windows 版输出 `windows/build/release/PdfShelf.exe`，安装包由 `windows/p
 
 ## 两端共用的阅读规则
 
-[shared/reading_rules.py](shared/reading_rules.py) 生成两端的主题继承、图注判定、正文引用排除和选区端点规则。改动后在仓库根目录运行 `python shared/reading_rules.py`，再运行 `python shared/reading_rules.py --check`。生成文件随源码提交，单个平台可以独立离线构建。原生 PDF 文字坐标、手势、存储和菜单由各平台处理。
+[shared/reading_rules.py](shared/reading_rules.py) 生成两端的主题继承、图注判定、正文引用排除和选区端点规则。改动后在仓库根目录运行 `python shared/reading_rules.py`，再运行 `python shared/reading_rules.py --check`。生成文件随源码提交，单个平台可以独立离线构建。Android 批注卡片的可见范围与延时从 Windows 的 reader_core.inc 和 reader_ui.inc 提取。若调整 Windows 计时或可见性判断，重新生成并检查两端行为。原生 PDF 文字坐标、手势、存储和菜单由各平台处理。
 
 [返回项目首页](README.md)

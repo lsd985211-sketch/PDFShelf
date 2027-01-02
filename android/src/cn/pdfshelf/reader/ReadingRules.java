@@ -17,5 +17,12 @@ final class ReadingRules {
     static boolean skipCaption(boolean touchesStart, boolean touchesEnd) {
         return !touchesStart && !touchesEnd;
     }
+    static final int NOTE_OPEN_MS = 680;
+    static final int NOTE_SETTLE_MS = 600;
+    static final int NOTE_NEXT_MS = 120;
+    static final int NOTE_DURATION_MS = 5600;
+    static boolean visibleNote(double a, double top, double r, double bot, double viewW, double viewH) {
+        return bot >= viewH * 0.04 && top <= viewH * 0.94 && r > 0 && a < viewW;
+    }
     static final String REFERENCES = "所示|显示|表明|中的|中为|中可|可见|展示|说明|可以|是";
 }

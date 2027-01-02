@@ -53,9 +53,10 @@ final class Reader extends View {
     float sx,sy,ex,ey;
     boolean dragging=false,scaled;
     Search.Hit hit;
+    final NoteCards cards;
     final ArrayList<JSONObject> notes=new ArrayList<>();
     Reader(Main m,Document d,int pages){
-        super(m);host=m;numbers=new PageNumbers(pages);
+        super(m);host=m;cards=new NoteCards(this);numbers=new PageNumbers(pages);
         economical=m.getSystemService(android.app.ActivityManager.class).isLowRamDevice()||
                    Runtime.getRuntime().maxMemory()<(192L<<20)||!android.os.Process.is64Bit();
         if(economical)figures.resize(Math.min(figures.maxSize(),7<<20));
@@ -240,7 +241,7 @@ final class Reader extends View {
         fling.forceFinished(true);
         if(zoomAnimation!=null&&zoomAnimation.isRunning())zoomAnimation.cancel();
     }
-    void stop(){host.stopPaging();interruptGesture();closed=true;releaseMemory();halt();detailLater();fling.forceFinished(true);frames.evictAll();removeCallbacks(save);}
+    void stop(){cards.close();host.stopPaging();interruptGesture();closed=true;releaseMemory();halt();detailLater();fling.forceFinished(true);frames.evictAll();removeCallbacks(save);}
     final Runnable save;
     void saveWhenIdle(){
             if(closed)return;
@@ -252,6 +253,7 @@ final class Reader extends View {
         }
 
     void changed(){
+        cards.moved();
         pan=Math.max(0,Math.min(pan,getWidth()*(zoom-1)));
         detailLater();invalidate();if(host.lastPage!=pg)host.status();
         removeCallbacks(save);postDelayed(save,450);
@@ -370,7 +372,7 @@ final class Reader extends View {
                     if(n>=pg-1&&n<=pg+1&&requested!=revision&&fling.isFinished()&&!pinch.isInProgress()){
                         removeCallbacks(refine);postDelayed(refine,90);
                     }
-                    host.status();invalidate();
+                    host.status();invalidate();cards.schedule(ReadingRules.NOTE_OPEN_MS);
                 });
                 // Display pixels before walking characters, links and image blocks.
                 if(first&&!closed){
@@ -487,12 +489,10 @@ final class Reader extends View {
                         int save=c.save();c.clipPath(pictureMask);drawPixels(c,n,dest,f);c.restoreToCount(save);
                     }
                 }
-                for(JSONObject note:notes){
-                    JSONArray parts=note.optJSONArray("parts");if(parts==null)continue;
-                    for(int j=0;j<parts.length();j++){
-                        JSONObject p=parts.optJSONObject(j);if(p.optInt("page")==n)
-                        paintBoxes(c,dest,p.optJSONArray("boxes"),note.optString("kind"),color(note.optString("color")),note.optBoolean("filled"));
-                    }
+                List<NoteCards.Part> marked=cards.pages.get(n);
+                if(marked!=null)for(NoteCards.Part part:marked){
+                    JSONObject note=part.item;
+                    paintBoxes(c,dest,part.boxes,note.optString("kind"),color(note.optString("color")),note.optBoolean("filled"));
                 }
                 List<Search.Hit> matches=host.hitsByPage.get(n);
                 if(matches!=null&&f.layer!=null){
@@ -884,32 +884,17 @@ final class Reader extends View {
         while(n<count-1&&t+h(n)+gap*.5f<y){t+=h(n)+gap;n++;}
         return n;
     }
-    boolean tap(MotionEvent event,boolean figureOnly){
+    boolean tap(MotionEvent event,boolean immediateOnly){
         float x=event.getX(),y=event.getY();
         int n=at(y);float rx=(pan+x)/width(),ry=(y-top(n))/h(n);
         Frame f=frames.get(n);
         int index=f==null||f.layer==null?-1:Figure.hit(f.layer.figures,rx,ry);
-        if(figureOnly&&index<0)return false;
-        ArrayList<JSONObject> hits=new ArrayList<>();
-        for(JSONObject note:notes){
-            JSONArray parts=note.optJSONArray("parts");if(parts==null)continue;
-            for(int j=0;j<parts.length();j++){
-                JSONObject p=parts.optJSONObject(j);if(p.optInt("page")!=n)continue;
-                JSONArray boxes=p.optJSONArray("boxes");
-                for(int k=0;k<boxes.length();k++){
-                    RectF r=box(boxes.optJSONArray(k));r.inset(-host.dp(5)/width(),-host.dp(6)/h(n));
-                    if(r.contains(rx,ry)){hits.add(note);break;}
-                }
-            }
-        }
-        if(!hits.isEmpty()){
-            if(!figureOnly)host.openNotes(hits);
-            return !figureOnly;
-        }
+        if(cards.tap(n,rx,ry))return true;
+        if(immediateOnly&&index<0)return false;
         if(f==null&&waiting.contains(n))return false;
         if(f!=null&&f.layer!=null)for(RectF r:f.layer.links.keySet())if(r.contains(rx,ry)){
-            if(!figureOnly)host.jump(f.layer.links.get(r));
-            return !figureOnly;
+            if(!immediateOnly)host.jump(f.layer.links.get(r));
+            return !immediateOnly;
         }
         if(index>=0){
             host.viewPicture(n,f.layer.figures,index,null,null,event.getEventTime());return true;
@@ -1075,6 +1060,8 @@ final class Reader extends View {
     }
     public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
+        if(focus)cards.schedule(ReadingRules.NOTE_SETTLE_MS);
+        else if(host.picture==null)cards.close();
         if(!focus&&(pressed||dragging)){interruptGesture();host.status();}
     }
     void finishSelection(){
@@ -1105,7 +1092,7 @@ final class Reader extends View {
         if(closed)return false;
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
-            host.stopPaging();pressed=true;stopping=!fling.isFinished()&&fling.getCurrVelocity()>host.dp(70);
+            cards.close();host.stopPaging();pressed=true;stopping=!fling.isFinished()&&fling.getCurrVelocity()>host.dp(70);
             scaled=false;halt();
             if(mode==0&&railVisible()&&(e.getX()>=getWidth()-host.dp(17)||
                     e.getX()>=getWidth()-host.dp(34)&&Math.abs(e.getY()-handleY())<=host.dp(30))){
@@ -1124,7 +1111,7 @@ final class Reader extends View {
             if(action==MotionEvent.ACTION_UP){
                 pressed=false;
                 if(scrubMoved)land(true);
-                stopSeek(false);
+                stopSeek(false);cards.schedule(ReadingRules.NOTE_SETTLE_MS);
                 if(!scrubMoved)host.pageJump();
             }
             return true;
@@ -1139,6 +1126,7 @@ final class Reader extends View {
         if(dragging&&action==MotionEvent.ACTION_MOVE)track(e);
         if(action==MotionEvent.ACTION_UP){
             pressed=false;
+            cards.schedule(ReadingRules.NOTE_OPEN_MS);
             if(scaled||stopping)detailLater();
             if(dragging){fingerX=e.getX();fingerY=e.getY();updateEndpoint();finishSelection();}
         }

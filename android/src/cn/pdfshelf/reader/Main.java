@@ -621,6 +621,7 @@ public final class Main extends Activity {
         root.removeAllViews();
         // Keep the document surface at a fixed size, even when the controls are hidden.
         FrameLayout stage=new FrameLayout(this);stage.setMotionEventSplittingEnabled(false);flex(root,stage);
+        reader.cards.close();reader.cards.stage=stage;reader.cards.rebuild();
         body=row();stage.addView(body,MATCH,MATCH);
         header=col();footer=col();
         root.setBackgroundColor(paper());header.setBackgroundColor(paper());footer.setBackgroundColor(paper());
@@ -731,7 +732,7 @@ public final class Main extends Activity {
         if(side.getPaddingTop()!=top||side.getPaddingBottom()!=bottom)side.setPadding(0,top,0,bottom);
     }
     void startMode(int mode){
-        int next=reader.mode==mode?0:mode;
+        reader.cards.close();int next=reader.mode==mode?0:mode;
         reader.interruptGesture();reader.mode=next;bars=true;status();
     }
     boolean lastSelected;
@@ -788,7 +789,7 @@ public final class Main extends Activity {
             t.setTextColor(active?WHITE:TEAL);t.setBackgroundColor(active?TEAL:surface());
         }
     }
-    void toggleBars(){bars=!bars;status();reader.invalidate();reader.detailLater();}
+    void toggleBars(){reader.cards.moved();bars=!bars;status();reader.invalidate();reader.detailLater();}
     void save(){saveProgress();}
     boolean saveProgress(){
         if(reader!=null)try{library.put(key,"view",origin==null?reader.state():origin);}
@@ -850,13 +851,14 @@ public final class Main extends Activity {
         actions.put("适合页宽",()->reader.zoomAt(1,0,reader.anchor()));
         actions.put(eye?"本书切换到普通模式":"本书切换到护眼模式",()->bookMode(eye?0:1));
         if(prefs.contains(key+".display"))actions.put("本书恢复跟随书架",()->bookMode(-1));
+        actions.put("首次读到时弹出批注"+(reader.cards.enabled()?"  ✓":""),reader.cards::toggle);
         actions.put(skipTables?"选字时跳过表格  ✓":"选字时包含表格  ✓",()->{
             skipTables=!skipTables;prefs.edit().putBoolean("skip",skipTables).apply();
         });
         actions.put("撤销最近的修改",this::undo);
         actions.put("导出带批注 PDF",()->pick(PDF));
         actions.put("导出 Markdown 与配图",()->pick(MD));
-        actions.put("阅读指南",()->info("阅读指南","点页码可按 PDF 页码或书上页码跳转。单击插图查看，双指缩放，左右滑动切换同页图片。扫描页或组合图可先框选，再点「看图」。\n\n点中间显隐工具栏。双指缩放，上下滑动连续阅读。拖动右侧滑块快速浏览，停住或松手看清正文。按住上一页或下一页可连翻，移出按钮即停。\n\n长按拖选，靠近上下边缘停住可跨页，移回正文即停。松手后可拖动端点调整，也能直接复制、高亮、批注或搜索。点已有标记可编辑。拖选正文默认跳过图注，直接选中图注可复制。框选插图时靠边可在本页内滚动。\n\n点搜索计数看列表，长按输入序号。搜索结果可返回原位。导出 PDF 包含标记和文字，配图请用 Markdown 导出。"));
+        actions.put("阅读指南",()->info("阅读指南","点页码可按 PDF 页码或书上页码跳转。单击插图查看，双指缩放，左右滑动切换同页图片。扫描页或组合图可先框选，再点「看图」。\n\n点中间显隐工具栏。双指缩放，上下滑动连续阅读。拖动右侧滑块快速浏览，停住或松手看清正文。按住上一页或下一页可连翻，移出按钮即停。\n\n长按拖选，靠近上下边缘停住可跨页，移回正文即停。松手后可拖动端点调整，也能直接复制、高亮、批注或搜索。点已有标记先看内容，点编辑可修改。自动浮出的批注点一下可停留，滑动正文收起。拖选正文默认跳过图注，直接选中图注可复制。框选插图时靠边可在本页内滚动。\n\n点搜索计数看列表，长按输入序号。搜索结果可返回原位。导出 PDF 包含标记和文字，配图请用 Markdown 导出。"));
         String[] labels=actions.keySet().toArray(new String[0]);
         menu("阅读工具",labels,i->actions.get(labels[i]).run());
     }
@@ -873,6 +875,7 @@ public final class Main extends Activity {
     }
     void fillSide(){navList=null;navType=-1;side.removeAllViews();side.addView(makePanel(panel,null),MATCH,MATCH);}
     void showPanel(int n){
+        reader.cards.moved();
         if(wide){
             panel=panel==n&&n!=4?-2:n;if(panel>=0)fillSide();status();
         }else{
@@ -1006,23 +1009,24 @@ public final class Main extends Activity {
                 reader.chapter=chapter;reader.focusChapter();
                 if(wide)focusNav(list,n);
             }else if(n==1)jump((Integer)o);
-            else {jump(location((JSONObject)o));if(n==2)reader.restore((JSONObject)o);}
+            else {
+                JSONObject item=(JSONObject)o;
+                jump(location(item));
+                if(n==2)reader.restore(item);
+                else r.post(()->{if(r==reader)r.cards.show(Collections.singletonList(item),0,false);});
+            }
         });
-        list.setOnItemLongClickListener((p,v,i,id)->{if(n!=2&&n!=3)return false;if(dialog!=null)hide.run();edit((JSONObject)items.get(i));return true;});
+        list.setOnItemLongClickListener((p,v,i,id)->{if(n!=2)return false;if(dialog!=null)hide.run();edit((JSONObject)items.get(i));return true;});
         if(n==0||n==1||n==4){
             if(dialog==null){navList=list;navType=n;}
             focusNav(list,n);
         }
-        if(n==2||n==3){TextView guide=text("点按定位，长按编辑或删除",12,MUTED);pad(guide,12,8);container.addView(guide);}
+        if(n==2||n==3){TextView guide=text(n==2?"点按定位，长按编辑或删除":"点按查看批注，点编辑可修改或删除",12,MUTED);pad(guide,12,8);container.addView(guide);}
         return container;
     }
 
     void addMark(){
         JSONObject mark=change(reader.state(),"id",uid(),"kind","mark","note","第 "+(reader.pg+1)+" 页");edit(mark);
-    }
-    void openNotes(ArrayList<JSONObject> list){
-        if(list.size()==1){edit(list.get(0));return;}
-        String[] labels=new String[list.size()];for(int i=0;i<labels.length;i++)labels[i]=summary(list.get(i));menu("重叠的批注",labels,n->edit(list.get(n)));
     }
     void reloadPhotos(LinearLayout pics){((Runnable)pics.getTag()).run();}
     void pickImages(){
@@ -1189,7 +1193,7 @@ public final class Main extends Activity {
         if(item!=null)try{Library.validate(item,id);}catch(Exception e){error(e);return;}
         if(remember){undo.push(obj("id",id,"previous",library.get(key,id)));if(undo.size()>30)undo.removeLast();}
         if(item==null)library.remove(key,id);else library.put(key,id,item);
-        reader.notes.clear();reader.notes.addAll(library.list(key));reader.invalidate();if(wide&&(panel==2||panel==3))fillSide();
+        reader.notes.clear();reader.notes.addAll(library.list(key));reader.cards.seen.add(id);reader.cards.rebuild();reader.invalidate();if(wide&&(panel==2||panel==3))fillSide();
         toast(remember?(item==null?"已删除，可在更多中撤销":"已保存"):"已撤销");
     }
     void undo(){if(undo.isEmpty()){toast("没有可撤销的操作");return;}JSONObject op=undo.pop();modify(op.optString("id"),op.optJSONObject("previous"),false);}
@@ -1322,7 +1326,7 @@ public final class Main extends Activity {
         current=(n+results.size())%results.size();reader.hit=results.get(current);reader.go(reader.hit.page);reader.focusHit();status();
     }
     void endSearch(boolean restore){
-        if(origin==null)return;generation++;searching=false;hitsByPage.clear();updateResults=null;JSONObject v=origin;origin=null;reader.hit=null;reader.awaitHit=false;
+        if(origin==null)return;reader.cards.moved();generation++;searching=false;hitsByPage.clear();updateResults=null;JSONObject v=origin;origin=null;reader.hit=null;reader.awaitHit=false;
         if(restore)reader.restore(v);
         else{back.push(v);if(back.size()>80)back.removeLast();forward.clear();}
         results.clear();current=-1;
@@ -1334,6 +1338,7 @@ public final class Main extends Activity {
     }
     public void onBackPressed(){
         if(reader==null){if(busy){toast("正在处理文件，请稍候");return;}super.onBackPressed();return;}
+        if(reader.cards.card!=null){reader.cards.dismiss();return;}
         if(reader.mode!=0||reader.dragging||reader.scrubbing){reader.interruptGesture();status();return;}
         if(!bars){toggleBars();return;}
         if(searching){stopSearch();return;}

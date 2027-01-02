@@ -41,6 +41,10 @@ class SelectionTest {
         for(boolean shelf:new boolean[]{false,true})for(boolean book:new boolean[]{false,true}){
             if(ReadingRules.eye(shelf,false,book)!=shelf||ReadingRules.eye(shelf,true,book)!=book)throw new AssertionError();
         }
-        System.out.println("28 selection and 8 display checks passed");
+        if(!ReadingRules.visibleNote(10,80,20,95,100,100)||
+            ReadingRules.visibleNote(10,95,20,98,100,100)||ReadingRules.visibleNote(10,0,20,3,100,100)||
+            ReadingRules.visibleNote(100,10,150,20,100,100)||ReadingRules.visibleNote(-25,15,-5,30,100,100))
+            throw new AssertionError("offscreen note");
+        System.out.println("28 selection, 8 display and 5 note visibility checks passed");
     }
 }
