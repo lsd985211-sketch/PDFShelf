@@ -28,6 +28,9 @@ final class PreviewWorker {
             finally{page.destroy();}
         }catch(RuntimeException|OutOfMemoryError|LinkageError ignored){return null;}
     }
+    android.graphics.Bitmap figure(int page,Figure item,boolean small){
+        return ready&&!disabled?Engine.figure(document,page,item,small):null;
+    }
     void close(){
         disabled=true;ready=false;
         executor.execute(()->{if(document!=null)document.destroy();document=null;});

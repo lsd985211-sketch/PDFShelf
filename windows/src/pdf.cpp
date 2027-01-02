@@ -1,4 +1,5 @@
 #include "pdf.h"
+#include "reading_rules.h"
 #include "util.h"
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
@@ -211,10 +212,13 @@ PdfSelection pdf_select(const std::vector<std::span<const PdfLine>> &mono, std::
         // The same decision controls both the quote and its highlight geometry.
         const int firstTable = i==p && s>=0 && s<(int)lines.size() ? lines[s].table : 0;
         const int lastTable = i==q && t>=0 && t<(int)lines.size() ? lines[t].table : 0;
+        const int firstCaption = i==p && s>=0 && s<(int)lines.size() ? lines[s].caption : 0;
+        const int lastCaption = i==q && t>=0 && t<(int)lines.size() ? lines[t].caption : 0;
         const int last=i==q?std::min(t,(int)lines.size()-1):(int)lines.size()-1;
         for (int j=i==p?std::max(0,s):0;j<=last;++j) {
             const auto &l = lines[j];
             if (skipTables && l.table && l.table!=firstTable && l.table!=lastTable) continue;
+            if (l.caption && ReadingRules::skipCaption(l.caption==firstCaption,l.caption==lastCaption)) continue;
             if (l.skip && !((i == p && j == s) || (i == q && j == t))) continue;
             int from = (i == p && j == s) ? k : 0;
             int to = (i == q && j == t) ? u : (int)l.chars.size() - 1;
@@ -495,7 +499,7 @@ static std::vector<PdfLine> build_lines(fz_context *ctx, fz_stext_page *tp, doub
     if (rotated) return result;
     // body font size (most common rounded size among long lines, weighted by characters)
     std::map<double, int> body;
-    for (auto &l : result) if ((int)pdf_utf32(l.text).size() > 10) body[py_round4(l.size)] += (int)pdf_utf32(l.text).size();
+    for (auto &l : result) if (ReadingRules::bodyLine((int)pdf_utf32(l.text).size())) body[py_round4(l.size)] += (int)pdf_utf32(l.text).size();
     double main_size = 0; int main_n = -1;
     for (auto &kv : body) if (kv.second > main_n) { main_n = kv.second; main_size = kv.first; }
     // dual column check
@@ -545,39 +549,35 @@ static std::vector<PdfLine> build_lines(fz_context *ctx, fz_stext_page *tp, doub
         skipws();
         if (i >= cps.size() || cps[i] != 0x56fe) return false; // 图
         ++i; skipws();
-        size_t d0 = i; while (i < cps.size() && cps[i] >= '0' && cps[i] <= '9') ++i;
+        auto digit = [](int c) { return (c >= '0' && c <= '9') || (c >= 0xff10 && c <= 0xff19); };
+        size_t d0 = i; while (i < cps.size() && digit(cps[i])) ++i;
         if (i == d0) return false;
         skipws();
         if (i >= cps.size()) return false;
-        int sep = cps[i];
+        int sep = cps[i++];
         if (!(sep == '-' || sep == 0xff0d || sep == 0x2013 || sep == 0x2014 || sep == '.' || sep == 0xff0e)) return false;
-        ++i; skipws();
-        size_t d1 = i; while (i < cps.size() && cps[i] >= '0' && cps[i] <= '9') ++i;
+        skipws();
+        size_t d1 = i; while (i < cps.size() && digit(cps[i])) ++i;
         if (i == d1) return false;
-        if (i < cps.size() && cps[i] >= '0' && cps[i] <= '9') return false;
-        // (?!\s*(所示|显示|表明|中[的为可]|可见))
-        size_t j = i; while (j < cps.size() && is_space_cp(cps[j])) ++j;
-        auto starts = [&](const std::vector<int> &pat) {
-            if (j + pat.size() > cps.size()) return false;
-            for (size_t k = 0; k < pat.size(); ++k) if (cps[j + k] != pat[k]) return false;
-            return true;
-        };
-        const std::vector<std::vector<int>> words = {{0x6240,0x793a},{0x663e,0x793a},{0x8868,0x660e},{0x4e2d,0x7684},{0x4e2d,0x4e3a},{0x4e2d,0x53ef},{0x53ef,0x89c1}};
-        for (auto &w : words) if (starts(w)) return false;
+        skipws();
+        for (auto &word : ReadingRules::references)
+            if (i<cps.size() && cps[i]==word[0] && (!word[1] || (i+1<cps.size() && cps[i+1]==word[1]))) return false;
         return true;
     };
+    int captionGroup = 0;
     bool have_caption = false;
     PdfLine caption{};
     for (auto &l : result) {
         bool margin = is_margin(l);
         std::string t = trim_text(l.text);
-        bool cap = is_caption(l) && (l.size < main_size * 0.96 || (l.x > 0.19 && (int)pdf_utf32(t).size() < 46));
-        if (cap) { caption = l; have_caption = true; }
-        else if (have_caption && !(0 < l.y - caption.y && l.y - caption.y < 1.95 * caption.size && l.size < main_size * 0.96 && std::abs(l.x - caption.x) < 0.38)) {
+        bool cap = is_caption(l) && ReadingRules::caption(l.size,main_size,l.x,(int)pdf_utf32(t).size());
+        if (cap) { ++captionGroup; have_caption = true; }
+        else if (have_caption && !ReadingRules::continuation(l.size,main_size,l.y-caption.y,caption.size,l.x-caption.x)) {
             have_caption = false;
         }
         if (have_caption) { caption = l; }
-        l.skip = margin || have_caption;
+        l.caption = have_caption ? captionGroup : 0;
+        l.skip = margin;
     }
     table_selection::mark(result, tp, pw, ph);
     return result;

@@ -46,7 +46,7 @@ pw=key/'password'
 if not store.exists() and not pw.exists():
     pw.write_text(secrets.token_hex(32),encoding='ascii')
     run('keytool','-genkeypair','-keystore',store,'-storetype','PKCS12','-storepass:file',pw,'-alias','pdfshelf','-keyalg','RSA','-keysize','3072','-validity','12000','-dname','CN=PDFShelf Android Local')
-apk=build/'PDFShelf-Android-1.0.0.apk'
+apk=build/'PDFShelf-Android-1.1.0.apk'
 sign=['java','-jar',bt/'lib/apksigner.jar']
 run(*sign,'sign','--v1-signing-enabled','false','--ks',store,'--ks-pass','file:'+str(pw),'--v4-signing-enabled','false','--out',apk,build/'aligned.apk')
 run(*sign,'verify','--verbose','--print-certs',apk)

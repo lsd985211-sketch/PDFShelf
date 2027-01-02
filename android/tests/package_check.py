@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile
 import hashlib,subprocess,os,sys,struct
 root=Path(__file__).resolve().parents[1]
-apk=Path(sys.argv[1]) if len(sys.argv)>1 else root/'build'/'PDFShelf-Android-1.0.0.apk'
+apk=Path(sys.argv[1]) if len(sys.argv)>1 else root/'build'/'PDFShelf-Android-1.1.0.apk'
 bt=Path(os.environ['ANDROID_HOME'])/'build-tools'/os.environ.get('BUILD_TOOLS','36.1.0')
 suffix='.exe' if os.name=='nt' else ''
 def check(*args):
@@ -12,7 +12,7 @@ check('java','-jar',bt/'lib/apksigner.jar','verify','--verbose',apk)
 check(bt/('zipalign'+suffix),'-c','4',apk)
 manifest=check(bt/('aapt2'+suffix),'dump','badging',apk)
 assert "name='cn.pdfshelf.reader.Main'" in manifest and "minSdkVersion:'26'" in manifest
-assert "versionCode='6'" in manifest and "versionName='1.0.0'" in manifest
+assert "versionCode='7'" in manifest and "versionName='1.1.0'" in manifest
 assert 'uses-permission:' not in manifest
 src=root/'src/cn/pdfshelf/reader'
 import re
@@ -20,7 +20,9 @@ codes=re.findall(r'\b(?:IMPORT|BACKUP|RESTORE|PDF|MD|PHOTO|FOLDER|SAVE_IMAGE)=(\
 assert len(codes)==len(set(codes))==8, 'file picker request code collision'
 for action in ['SEND','SEND_MULTIPLE','VIEW']:
     assert 'android.intent.action.'+action+'"' in (root/'AndroidManifest.xml').read_text()
-with ZipFile(apk) as z,ZipFile(root/'vendor'/'fitz-1.28.5.aar') as aar:
+aarpath=Path(os.environ.get('FITZ_AAR',root/'vendor'/'fitz-1.28.5.aar'))
+if not aarpath.is_file():aarpath=root/'build'/'fitz-1.28.5.aar'
+with ZipFile(apk) as z,ZipFile(aarpath) as aar:
     assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))
     for f in (root/'assets').rglob('*'):
         if f.is_file():assert z.read(f.relative_to(root).as_posix())==f.read_bytes()
@@ -44,7 +46,7 @@ with ZipFile(apk) as z,ZipFile(root/'vendor'/'fitz-1.28.5.aar') as aar:
         assert loads
         print(abi,'ELF LOAD alignment',min(loads))
     dex=z.read('classes.dex')
-    for cls in ('Main','ChapterTree','Rail','Paging','PreviewWorker','Engine','Reader','Library','Search','Selection','Figure','PictureDialog','ImageClip','PageNumbers','JumpDialog'):
+    for cls in ('Main','ChapterTree','Rail','Paging','PreviewWorker','Engine','Reader','Library','PageIndex','Search','Selection','Figure','PictureDialog','ImageClip','PageNumbers','JumpDialog'):
         assert ('Lcn/pdfshelf/reader/'+cls+';').encode() in dex
     assert b'sample.pdf' in dex
     assert not any(n.endswith(('.p12','.keystore','password')) for n in z.namelist())

@@ -415,7 +415,10 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
             bool hot = (d->itemState & ODS_SELECTED) != 0;
             auto fg = GetSysColor(it.disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT);
             RECT r = d->rcItem;
-            fill_rect(d->hDC,r,GetSysColor(hot ? COLOR_HIGHLIGHT : COLOR_MENU));
+            if (uiEye) {
+                fill_rect(d->hDC,r,hot ? RGB(179,215,184) : RGB(223,239,219));
+                fg = it.disabled ? RGB(99,119,105) : hot ? C_GREEN : C_INK;
+            } else fill_rect(d->hDC,r,GetSysColor(hot ? COLOR_HIGHLIGHT : COLOR_MENU));
             if (it.checked) {
                 int x = r.left + uipx(9), y = (r.top + r.bottom)/2;
                 draw_line(d->hDC,x,y,x+uipx(4),y+uipx(4),fg,uipx(2));
@@ -433,6 +436,12 @@ static LRESULT CALLBACK menu_proc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
 
 static HMENU build_menu(const std::vector<MenuItem> &items, bool custom) {
     HMENU m = CreatePopupMenu();
+    if (custom && uiEye) {
+        MENUINFO info{sizeof(info)};
+        info.fMask = MIM_BACKGROUND;
+        info.hbrBack = brush_for(RGB(223,239,219));
+        SetMenuInfo(m,&info);
+    }
     for (auto &it : items) {
         if (it.separator) { AppendMenuW(m,MF_SEPARATOR,0,nullptr); continue; }
         UINT flags = (it.checked ? MF_CHECKED : 0) | (it.disabled ? MF_GRAYED : 0);
@@ -470,6 +479,11 @@ struct Notice {
     bool cancel=false;
 };
 INT_PTR CALLBACK noticeProc(HWND dlg,UINT msg,WPARAM w,LPARAM l) {
+    if (uiEye && (msg==WM_CTLCOLORDLG || msg==WM_CTLCOLORSTATIC || msg==WM_CTLCOLOREDIT)) {
+        SetTextColor((HDC)w, C_INK);
+        SetBkColor((HDC)w, RGB(223,239,219));
+        return (INT_PTR)brush_for(RGB(223,239,219));
+    }
     if (msg==WM_INITDIALOG) {
         const auto &n=*reinterpret_cast<const Notice*>(l);
         SetWindowTextW(dlg,n.title.c_str());

@@ -2249,6 +2249,7 @@ int run_reader(const fs::path &pdfIn, const std::wstring &visitId) {
             remember_meta(pdf, st, rw.key, rw.count);
         }
         rw.prefs = read_preferences(rw.key);
+        set_paper_theme(rw.prefs.eyeCare);
         auto ld = read_labels(rw.key, rw.count);
         if (ld) { rw.labels = ld->labels; rw.labelsReady = true; }
         // resume position

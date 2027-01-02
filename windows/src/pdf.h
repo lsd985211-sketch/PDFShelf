@@ -22,7 +22,8 @@ struct PdfLine {
     std::vector<PdfChar> chars;
     double x = 0, y = 0, r = 0, b = 0;
     double size = 0;
-    bool skip = false; // caption / margin line
+    bool skip = false; // margin line
+    int caption = 0; // page-local group, including continuation lines
     int table = 0; // nonzero page-local group, including its title
 };
 

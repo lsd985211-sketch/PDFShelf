@@ -15,6 +15,12 @@ final class Reader extends View {
     final PageNumbers numbers;
     final boolean economical;
     PreviewWorker preview;
+    boolean canCopy;
+    // Raw page crops only. Do not keep native document handles or tinted pixels.
+    final LruCache<String,Bitmap> figures=new LruCache<String,Bitmap>(
+            (int)Math.min(28L<<20,Runtime.getRuntime().maxMemory()/10)){
+        protected int sizeOf(String key,Bitmap b){return b.getAllocationByteCount();}
+    };
     final Main host;final Document doc;final int count;
     final LruCache<Integer,Frame> frames=new LruCache<Integer,Frame>((int)Math.min(44L<<20,Math.max(8L<<20,Runtime.getRuntime().maxMemory()/5))){
         protected int sizeOf(Integer key,Frame frame){return frame.image.getAllocationByteCount()+262144;}
@@ -52,11 +58,12 @@ final class Reader extends View {
         super(m);host=m;numbers=new PageNumbers(pages);
         economical=m.getSystemService(android.app.ActivityManager.class).isLowRamDevice()||
                    Runtime.getRuntime().maxMemory()<(192L<<20)||!android.os.Process.is64Bit();
+        if(economical)figures.resize(Math.min(figures.maxSize(),7<<20));
         if(economical)frames.resize(Math.min(frames.maxSize(),22<<20));
         else if(Runtime.getRuntime().maxMemory()<=(192L<<20))frames.resize(Math.min(frames.maxSize(),32<<20));
         loadNumbers();save=this::saveWhenIdle;doc=d;count=pages;gap=m.dp(8);slop=ViewConfiguration.get(m).getScaledTouchSlop();
         setFocusableInTouchMode(true);
-        if(count>1&&!economical)preview=new PreviewWorker(m.library.pdf(m.key),m.password);
+
         setContentDescription("PDF 正文，点插图查看，双指缩放，长按拖动选择文字");
         fling=new OverScroller(m);
         pinch=new ScaleGestureDetector(m,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
@@ -97,8 +104,18 @@ final class Reader extends View {
                 }
                 return true;
             }
+            long handled=-1;
+            boolean canTap(){
+                return !scaled&&!stopping&&!dragging&&!scrubbing&&mode==0&&!closed&&hasWindowFocus();
+            }
+            public boolean onSingleTapUp(MotionEvent e){
+                // A figure opens its own zoom surface. No double-tap timeout here.
+                if(canTap()&&tap(e,true))handled=e.getDownTime();
+                return true;
+            }
             public boolean onSingleTapConfirmed(MotionEvent e){
-                if(!scaled&&!stopping&&!dragging&&!scrubbing&&mode==0&&!closed&&hasWindowFocus())tap(e.getX(),e.getY());return true;
+                if(handled!=e.getDownTime()&&canTap())tap(e,false);
+                return true;
             }
         });
     }
@@ -159,7 +176,7 @@ final class Reader extends View {
         sweep++;
         strip=null;recent.evictAll();visibleStrip=null;Arrays.fill(intermediate.pages,null);
         removeCallbacks(warmStart);if(preview!=null){preview.close();preview=null;}
-        frames.trimToSize(frames.maxSize()/3);
+        figures.evictAll();frames.trimToSize(frames.maxSize()/3);
         revision++;details.clear();removeCallbacks(refine);
     }
     String numberKey(){return host.key+".pageOffsetV3";}
@@ -259,7 +276,7 @@ final class Reader extends View {
     // Restore before the very first draw, so resuming a book does not queue its cover.
     float pendingPan=-1;
     final long opened=android.os.SystemClock.uptimeMillis();
-    boolean firstPaint=true;
+    boolean firstPaint=true,metadataStarted,outlineReady;
     void initial(JSONObject v){
         if(v==null)return;
         double value=Math.max(0,Math.min(count-.00001,v.optDouble("pos",0)));
@@ -334,26 +351,42 @@ final class Reader extends View {
         int budget=Math.min(3300000,Math.max(300000,(frames.maxSize()/(economical?4:3)-300000)/4));
         Frame have=frames.get(n);
         if(have!=null&&(have.renderTarget>=target||have.image.getWidth()+100>=target||have.image.getByteCount()>=budget*3.8||have.image.getHeight()>=4080))return;
+        boolean first=firstPaint&&n==pg;
         waiting.add(n);
         host.worker.execute(()->{
             if(closed||scrubbing&&!settled||n<pg-1||n>pg+7){
                 host.ui.post(()->{waiting.remove(n);if(!closed&&n>=pg-1&&n<=pg+7)invalidate();});return;
             }
             try{
-                Frame f=new Frame(doc,n,target,budget);
+                Frame f=new Frame(doc,n,target,budget,first);
                 if(!closed&&n>=pg&&n<=pg+1)f.image.prepareToDraw();
                 host.ui.post(()->{
                     waiting.remove(n);if(closed)return;
                     if(frames.get(n)==null)pagesSinceTrim++;
                     heights.put(n,Math.max(.025f,Math.min(50f,f.ratio)));frames.put(n,f);
-                    if(chapter!=null&&n==pg)focusChapter();
-                    if(hit!=null&&hit.page==n&&awaitHit){focusHit();}
+                    if(!first&&chapter!=null&&n==pg)focusChapter();
+                    if(!first&&hit!=null&&hit.page==n&&awaitHit){focusHit();}
                     if(dragging&&pendingLayer==n)updateEndpoint();
                     if(n>=pg-1&&n<=pg+1&&requested!=revision&&fling.isFinished()&&!pinch.isInProgress()){
                         removeCallbacks(refine);postDelayed(refine,90);
                     }
                     host.status();invalidate();
                 });
+                // Display pixels before walking characters, links and image blocks.
+                if(first&&!closed){
+                    com.artifex.mupdf.fitz.Page page=doc.loadPage(n);
+                    try{
+                        Layer layer=new Layer(page,doc);
+                        host.ui.post(()->{
+                            if(closed||frames.get(n)!=f)return;
+                            f.layer=layer;
+                            if(chapter!=null&&pg==n)focusChapter();
+                            if(hit!=null&&hit.page==n&&awaitHit)focusHit();
+                            if(dragging&&pendingLayer==n)updateEndpoint();
+                            invalidate();
+                        });
+                    }catch(RuntimeException|OutOfMemoryError ignored){}finally{page.destroy();}
+                }
             }catch(RuntimeException|OutOfMemoryError e){
                 host.ui.post(()->{waiting.remove(n);failed.add(n);if(!closed)invalidate();});
             }
@@ -369,19 +402,20 @@ final class Reader extends View {
         List<Search.Hit> matches=Search.find(frame.layer.raw,key,0,pg);
         if(matches.isEmpty())return;
         RectF target=frame.layer.boxes.get(matches.get(0).start);
-        if(target!=null)go(pg+Math.max(0,target.top-.04f));
+        if(target!=null)go(pg+Math.max(0,target.top-Math.min(.04f,.12f*Math.max(0,visibleBottom()-visibleTop())/h(pg))));
     }
     boolean awaitHit;
     void focusHit(){
         if(hit==null)return;
         Frame f=frames.get(hit.page);
-        if(f==null){awaitHit=true;return;}
+        if(f==null||f.layer==null){awaitHit=true;return;}
         awaitHit=false;
         if(f.layer==null||hit.start>=f.layer.boxes.size())return;
         RectF b=f.layer.boxes.get(hit.start);
-        if(b!=null){go(hit.page+Math.max(0,b.top-.14f));pan=b.left*width()-host.dp(24);changed();}
+        if(b!=null){go(hit.page+Math.max(0,b.top-Math.min(.14f,.20f*Math.max(0,visibleBottom()-visibleTop())/h(hit.page))));pan=b.left*width()-host.dp(24);changed();}
     }
-    final ColorMatrixColorFilter night=new ColorMatrixColorFilter(new float[]{-0.84f,0,0,0,235,0,-.84f,0,0,239,0,0,-.82f,0,236,0,0,0,1,0});
+    final ColorMatrixColorFilter tint=new ColorMatrixColorFilter(new float[]{
+        .875f,0,0,0,0, 0,.937f,0,0,0, 0,0,.859f,0,0, 0,0,0,1,0});
     final Path pictureMask=new Path();
     void drawPixels(Canvas c,int n,RectF dest,Frame f){
         if(f.image.getWidth()==dest.width()&&Math.abs(f.image.getHeight()-dest.height())<1.01f)
@@ -408,7 +442,7 @@ final class Reader extends View {
             }
             strip=null;
         }
-        int background=host.dark?0xff101716:0xffdedfda;
+        int background=host.eye?0xffc8dec7:0xffdedfda;
         // Draw gaps only. Base pages are opaque and fill the entire width.
         pen.setStyle(Paint.Style.FILL);
         int first=firstVisible();
@@ -422,7 +456,7 @@ final class Reader extends View {
             request(n);Frame f=frames.get(n);
             pen.setStyle(Paint.Style.FILL);
             if(f==null){
-                pen.setColor(host.dark?0xff242928:0xfff9f9f7);c.drawRect(dest,pen);
+                pen.setColor(host.eye?0xffdfefdb:0xfff9f9f7);c.drawRect(dest,pen);
                 pen.setColor(0xff80908b);pen.setTextSize(host.dp(15));c.drawText(failed.contains(n)?"此页无法显示":"正在绘制第 "+(n+1)+" 页",host.dp(22),Math.max(0,top)+host.dp(45),pen);
             }else{
                 if(n==pg){
@@ -433,14 +467,16 @@ final class Reader extends View {
                     }
                 }
                 if(firstPaint&&n==pg){
-                    firstPaint=false;removeCallbacks(warmStart);postDelayed(warmStart,100);
+                    firstPaint=false;
+                    if(count>1&&!economical&&!closed&&preview==null)preview=new PreviewWorker(host.library.pdf(host.key),host.password);
+                    post(()->host.afterPaint(this));removeCallbacks(warmStart);postDelayed(warmStart,100);
                     android.util.Log.i("ShelfPerf","firstPageDrawMs="+(android.os.SystemClock.uptimeMillis()-opened));
                 }
-                pen.setColor(Color.WHITE);pen.setColorFilter(host.dark?night:null);
+                pen.setColor(Color.WHITE);pen.setColorFilter(host.eye?tint:null);
                 drawPixels(c,n,dest,f);
                 pen.setColorFilter(null);
                 // Preserve the native colours of histology images, including the zoom overlay.
-                if(host.dark&&f.layer!=null&&!f.layer.pictures.isEmpty()){
+                if(host.eye&&f.layer!=null&&!f.layer.pictures.isEmpty()){
                     pictureMask.rewind();
                     for(RectF r:f.layer.pictures){
                         float y=dest.top+r.top*dest.height(),bottom=dest.top+r.bottom*dest.height();
@@ -458,8 +494,22 @@ final class Reader extends View {
                         paintBoxes(c,dest,p.optJSONArray("boxes"),note.optString("kind"),color(note.optString("color")),note.optBoolean("filled"));
                     }
                 }
-                if(hit!=null&&hit.page==n&&f.layer!=null)for(int[] r:hit.spans)
-                    paintBoxes(c,dest,f.layer.select(r[0],r[1],false,null),"highlight",0xffff8612,false);
+                List<Search.Hit> matches=host.hitsByPage.get(n);
+                if(matches!=null&&f.layer!=null){
+                    if(f.matches!=matches){
+                        f.matches=matches;f.hilites=new ArrayList<>();
+                        for(Search.Hit match:matches){
+                            JSONArray boxes=new JSONArray();
+                            for(int[] range:match.spans){
+                                JSONArray run=f.layer.select(range[0],range[1],false,null);
+                                for(int j=0;j<run.length();j++)boxes.put(run.opt(j));
+                            }
+                            f.hilites.add(boxes);
+                        }
+                    }
+                    for(int j=0;j<matches.size();j++)
+                        paintBoxes(c,dest,f.hilites.get(j),"highlight",matches.get(j)==hit?0xffff7800:0xffffdc35,false);
+                }else{f.matches=null;f.hilites=null;}
                 if(dragging&&n>=Math.min(selectPage,endPage)&&n<=Math.max(selectPage,endPage))paintBoxes(c,dest,selection(n,null),mode==2?"area":"highlight",0xff38a2ff,true);
             }
             top+=high;pen.setColor(background);pen.setStyle(Paint.Style.FILL);
@@ -467,7 +517,7 @@ final class Reader extends View {
         }
         if(top<getHeight()){pen.setColor(background);c.drawRect(0,top,getWidth(),getHeight(),pen);}
         drawRail(c);
-        if(dragging&&mode!=2){
+        if(dragging){
             drawPin(c,selectPage,startIndex,true);drawPin(c,endPage,endIndex,false);
         }
         if(!closed&&!pinch.isInProgress()&&waiting.isEmpty()&&getHeight()>0){
@@ -713,8 +763,8 @@ final class Reader extends View {
     void drawStrip(Canvas c){
         Strip current=displayStrip();
         tracePreview(current);
-        c.drawColor(host.dark?0xff101716:0xffdedfda);
-        pen.setColor(Color.WHITE);pen.setStyle(Paint.Style.FILL);pen.setColorFilter(host.dark?night:null);
+        c.drawColor(host.eye?0xffc8dec7:0xffdedfda);
+        pen.setColor(Color.WHITE);pen.setStyle(Paint.Style.FILL);pen.setColorFilter(host.eye?tint:null);
         float top=anchor();
         for(int i=0;i<current.pages.length;i++){
             Tile tile=current.pages[i];if(tile==null)break;
@@ -834,8 +884,12 @@ final class Reader extends View {
         while(n<count-1&&t+h(n)+gap*.5f<y){t+=h(n)+gap;n++;}
         return n;
     }
-    void tap(float x,float y){
+    boolean tap(MotionEvent event,boolean figureOnly){
+        float x=event.getX(),y=event.getY();
         int n=at(y);float rx=(pan+x)/width(),ry=(y-top(n))/h(n);
+        Frame f=frames.get(n);
+        int index=f==null||f.layer==null?-1:Figure.hit(f.layer.figures,rx,ry);
+        if(figureOnly&&index<0)return false;
         ArrayList<JSONObject> hits=new ArrayList<>();
         for(JSONObject note:notes){
             JSONArray parts=note.optJSONArray("parts");if(parts==null)continue;
@@ -848,17 +902,22 @@ final class Reader extends View {
                 }
             }
         }
-        if(!hits.isEmpty()){host.openNotes(hits);return;}
-        Frame f=frames.get(n);
-        if(f==null&&waiting.contains(n))return;
-        if(f!=null&&f.layer!=null)for(RectF r:f.layer.links.keySet())if(r.contains(rx,ry)){host.jump(f.layer.links.get(r));return;}
-        if(f!=null&&f.layer!=null){
-            int index=Figure.hit(f.layer.figures,rx,ry);
-            if(index>=0){host.viewPicture(n,f.layer.figures,index,null,null);return;}
+        if(!hits.isEmpty()){
+            if(!figureOnly)host.openNotes(hits);
+            return !figureOnly;
+        }
+        if(f==null&&waiting.contains(n))return false;
+        if(f!=null&&f.layer!=null)for(RectF r:f.layer.links.keySet())if(r.contains(rx,ry)){
+            if(!figureOnly)host.jump(f.layer.links.get(r));
+            return !figureOnly;
+        }
+        if(index>=0){
+            host.viewPicture(n,f.layer.figures,index,null,null,event.getEventTime());return true;
         }
         if(zoom<=1.01f&&x<getWidth()*.16f&&pg>0)go(pg-1);
         else if(zoom<=1.01f&&x>getWidth()*.84f&&pg<count-1)go(pg+1);
         else host.toggleBars();
+        return true;
     }
     boolean pressed,edgePosted,limitShown;
     float fingerX,fingerY;
@@ -873,16 +932,39 @@ final class Reader extends View {
     }
     final HashMap<Integer,Preview> previews=new HashMap<>();
 
-    void drawPin(Canvas c,int page,int index,boolean start){
-        if(page<firstVisible()||page>=pg+8)return;
+    JSONObject pendingSelection;
+    PointF pin(int page,int index,boolean start){
+        if(page<firstVisible()||page>=pg+8)return null;
+        if(mode==2)return new PointF((start?sx:ex)*width()-pan,top(page)+(start?sy:ey)*h(page));
         Layer layer=layers.get(page);
-        if(layer==null||index<0)return;
+        if(layer==null||index<0)return null;
         RectF r=layer.boxes.get(index);
-        if(r==null)return;
+        if(r==null)return null;
         boolean left=start==(selectPage<endPage||(selectPage==endPage&&startIndex<=endIndex));
         float x=(left?r.left:r.right)*width()-pan,y=top(page)+(left?r.top:r.bottom)*h(page);
+        return new PointF(x,y+(left?-1:1)*host.dp(3));
+    }
+    void drawPin(Canvas c,int page,int index,boolean start){
+        PointF p=pin(page,index,start);
+        if(p==null)return;
         pen.setStyle(Paint.Style.FILL);pen.setColor(0xff1479bb);
-        c.drawCircle(x,y+(left?-1:1)*host.dp(3),host.dp(4),pen);
+        c.drawCircle(p.x,p.y,host.dp(pendingSelection==null?4:7),pen);
+    }
+    double distance(PointF p,MotionEvent e){
+        return p==null?Double.MAX_VALUE:Math.hypot(p.x-e.getX(),p.y-e.getY());
+    }
+    void adjustSelection(MotionEvent e){
+        double a=distance(pin(selectPage,startIndex,true),e),b=distance(pin(endPage,endIndex,false),e);
+        if(Math.min(a,b)>host.dp(24)){interruptGesture();host.status();return;}
+        if(a<b){
+            int page=selectPage;selectPage=endPage;endPage=page;
+            int index=startIndex;startIndex=endIndex;endIndex=index;
+            float x=sx,y=sy;sx=ex;sy=ey;ex=x;ey=y;
+        }
+        pendingSelection=null;limitShown=false;
+        vertical.reset(e.getY());horizontal.reset(e.getX());
+        getParent().requestDisallowInterceptTouchEvent(true);
+        host.status();invalidate();
     }
     void begin(MotionEvent e){
         fingerX=e.getX();fingerY=e.getY();
@@ -903,7 +985,7 @@ final class Reader extends View {
     void track(MotionEvent e){
         fingerX=e.getX();fingerY=e.getY();
         updateEndpoint();
-        if(mode==2||limitShown){stopEdge();return;}
+        if(limitShown){stopEdge();return;}
         long now=SystemClock.uptimeMillis();
         float density=getResources().getDisplayMetrics().density;
         vertical.track(fingerY,visibleTop(),visibleBottom(),density,slop,now);
@@ -914,9 +996,10 @@ final class Reader extends View {
     void stopEdge(){removeCallbacks(edgeStep);edgePosted=false;}
     void scrollSelection(){
         edgePosted=false;
-        if(!dragging||!pressed||scaled||mode==2||closed||!hasWindowFocus())return;
+        if(!dragging||!pressed||scaled||closed||!hasWindowFocus())return;
         long now=SystemClock.uptimeMillis(),dt=now-edgeTime;edgeTime=now;
         float dy=vertical.delta(now,dt),dx=zoom>1?horizontal.delta(now,dt):0;
+        boolean verticalReady=vertical.velocity==0||dy!=0;
         if(pendingLayer>=0){
             if(failed.contains(pendingLayer))return;
             updateEndpoint();
@@ -924,9 +1007,10 @@ final class Reader extends View {
         }
         if(pendingLayer<0&&(dx!=0||dy!=0)){
             int before=pg;float oldPan=pan,oldFraction=fraction;
+            if(mode==2)dy=Selection.areaDelta(dy,top(selectPage),h(selectPage),visibleTop(),visibleBottom());
             pan+=dx;move(dy);updateEndpoint();
             if(pg==before&&pan==oldPan&&fraction==oldFraction&&
-               (vertical.velocity==0||dy!=0)&&(zoom<=1||horizontal.velocity==0||dx!=0))return;
+               verticalReady&&(zoom<=1||horizontal.velocity==0||dx!=0))return;
         }
         if(dragging&&!limitShown){edgePosted=true;postOnAnimation(edgeStep);}
     }
@@ -973,14 +1057,16 @@ final class Reader extends View {
             if(page==Math.min(selectPage,endPage))low=layer.boxes.get(range[0]).centerY();
             if(page==Math.max(selectPage,endPage))high=layer.boxes.get(range[1]-1).centerY();
         }
-        JSONArray boxes=layer.select(range[0],range[1],host.skipTables,quote,low,high);
+        BitSet skip=Selection.excluded(layer.captions,range[0],range[1],
+            page==Math.min(selectPage,endPage),page==Math.max(selectPage,endPage));
+        JSONArray boxes=layer.select(range[0],range[1],host.skipTables,quote,low,high,skip);
         if(quote==null){
             Preview p=new Preview();p.from=range[0];p.to=range[1];p.crossing=crossing;p.boxes=boxes;previews.put(page,p);
         }
         return boxes;
     }
     void clearSelection(){
-        stopEdge();dragging=false;pendingLayer=-1;layers.clear();previews.clear();
+        stopEdge();dragging=false;pendingSelection=null;pendingLayer=-1;layers.clear();previews.clear();
         if(getParent()!=null)getParent().requestDisallowInterceptTouchEvent(false);
         invalidate();
     }
@@ -1005,8 +1091,15 @@ final class Reader extends View {
                 parts.put(obj("page",page,"boxes",boxes));
             }
             if(parts.length()==0||(!area&&quote.toString().trim().isEmpty()))return;
-            host.edit(obj("id",uid(),"kind",area?"area":"highlight","quote",quote.toString().trim(),"color","gold","parts",parts));
-        }finally{clearSelection();mode=0;host.status();invalidate();}
+            pendingLayer=-1;
+            if(!area)mode=1;
+            pendingSelection=obj("id",uid(),"kind",area?"area":"highlight","quote",quote.toString().trim(),"color","gold","parts",parts);
+            getParent().requestDisallowInterceptTouchEvent(false);
+            host.offerSelection(pendingSelection,area);
+        }finally{
+            if(pendingSelection==null){clearSelection();mode=0;}
+            host.status();invalidate();
+        }
     }
     public boolean onTouchEvent(MotionEvent e){
         if(closed)return false;
@@ -1014,10 +1107,11 @@ final class Reader extends View {
         if(action==MotionEvent.ACTION_DOWN){
             host.stopPaging();pressed=true;stopping=!fling.isFinished()&&fling.getCurrVelocity()>host.dp(70);
             scaled=false;halt();
-            if(railVisible()&&(e.getX()>=getWidth()-host.dp(17)||
+            if(mode==0&&railVisible()&&(e.getX()>=getWidth()-host.dp(17)||
                     e.getX()>=getWidth()-host.dp(34)&&Math.abs(e.getY()-handleY())<=host.dp(30))){
                 startSeek(e);return true;
             }
+            if(pendingSelection!=null){adjustSelection(e);return true;}
             if(mode!=0)begin(e);
         }
         if(scrubbing){

@@ -120,7 +120,15 @@ final class Engine {
             img.eraseColor(android.graphics.Color.WHITE);
             AndroidDrawDevice dev=new AndroidDrawDevice(img);
             try{
-                p.run(dev,new Matrix(scaleX,0,0,scaleY,-(b.x0+w*f.l)*scaleX,-(b.y0+h*f.t)*scaleY),null);
+                Matrix transform=new Matrix(scaleX,0,0,scaleY,-(b.x0+w*f.l)*scaleX,-(b.y0+h*f.t)*scaleY);
+                // Replay only operations intersecting this image. Rendering an
+                // entire textbook page at crop resolution can decode many unrelated figures.
+                if(small)p.run(dev,transform,null);
+                else{
+                    DisplayList list=p.toDisplayList();
+                    try{list.run(dev,transform,new Rect(0,0,dx,dy),null);}
+                    finally{list.destroy();}
+                }
                 dev.close();
             }finally{dev.destroy();}
             return img;
@@ -131,6 +139,7 @@ final class Engine {
         String raw="";
         ArrayList<RectF> boxes=new ArrayList<>(),pictures=new ArrayList<>();
         HashMap<RectF,Integer> links=new HashMap<>();
+        List<int[]> captions=Collections.emptyList();
         BitSet table=new BitSet(),margin=new BitSet();
         Layer(Page p,Document doc){
             Rect b=p.getBounds();
@@ -139,6 +148,7 @@ final class Engine {
                 TextWalk walker=new TextWalk(this,b);text.walk(walker);
                 raw=walker.s.toString();figures=Figure.group(figures);
                 ArrayList<float[]> lines=walker.lines;
+                captions=Selection.captions(raw,lines);
                 // Consecutive short cells in aligned columns. Ordinary two-column text stays selectable.
                 if(doc!=null&&lines.size()<1200)for(float[] a:lines)if(a[4]<.29f){
                     int peers=0,aligned=0;
@@ -166,16 +176,16 @@ final class Engine {
             return index;
         }
         JSONArray select(int from,int to,boolean skip,StringBuilder quote){
-            return select(from,to,skip,quote,-1,2);
+            return select(from,to,skip,quote,-1,2,null);
         }
-        JSONArray select(int from,int to,boolean skip,StringBuilder quote,float low,float high){
+        JSONArray select(int from,int to,boolean skip,StringBuilder quote,float low,float high,BitSet excluded){
             JSONArray out=new JSONArray();RectF last=null;
             boolean crossing=low>=0||high<=1;
             if(from>0&&from<raw.length()&&Character.isLowSurrogate(raw.charAt(from)))from--;
             if(to<raw.length()&&Character.isLowSurrogate(raw.charAt(to)))to++;
             skip=skip&&!table.get(from)&&!table.get(Math.max(0,to-1));
             for(int i=from;i<Math.min(boxes.size(),to);i++){
-                if(skip&&table.get(i))continue;
+                if((excluded!=null&&excluded.get(i))||(skip&&table.get(i)))continue;
                 RectF r=boxes.get(i);
                 if(crossing){
                     if(margin.get(i))continue;
@@ -202,15 +212,17 @@ final class Engine {
         try{return render(p,320,180000);}finally{p.destroy();}
     }
     static class Frame {
+        List<Search.Hit> matches;
+        ArrayList<JSONArray> hilites;
         Bitmap image; Layer layer; String label; float ratio;final int renderTarget;
-        Frame(Document d,int index,int width,int budget){
+        Frame(Document d,int index,int width,int budget,boolean deferLayer){
             renderTarget=width;
             Page p=d.loadPage(index);
             try{
                 Rect b=p.getBounds();ratio=(b.y1-b.y0)/(b.x1-b.x0);
                 image=render(p,width,budget);
                 try{label=p.getLabel();}catch(RuntimeException ignored){}
-                try{layer=new Layer(p,d);}catch(RuntimeException ignored){}
+                if(!deferLayer)try{layer=new Layer(p,d);}catch(RuntimeException ignored){}
             }finally{p.destroy();}
         }
     }

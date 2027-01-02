@@ -118,8 +118,9 @@ try:
         for vk in [c.VK_DOWN,c.VK_DOWN,c.VK_RETURN]:
             g.PostMessage(menu,256,vk,0)
             time.sleep(.05)
-        wait(lambda:not window('#32768') and not saved()['eyeCare'],'save global preference')
-        initial['eyeCare']=False
+        wait(lambda:not window('#32768') and saved().get('eyeCareBooks')=={ident(a):False},'save book preference')
+        assert saved()['eyeCare']
+        initial['eyeCareBooks']={ident(a):False}
         assert modes()=={ident(a):True}
     key(h,c.VK_SPACE)
     mode(h,False)
@@ -151,6 +152,11 @@ try:
     check(True)
     context(True)
     check(False)
+    eye=g.GetDlgItem(sw,103)
+    assert send(eye,240)==1
+    for expected in [False,True]:
+        send(eye,245)
+        wait(lambda:saved()['eyeCare']==expected and send(eye,240)==int(expected))
     assert saved()==initial,saved()
     close(sw,p)
     p=run('--pdf',a,show=c.SW_SHOWNORMAL)

@@ -19,6 +19,12 @@ class SearchTest {
   Search.Hit h=Search.find("前句。关键词在这里！第三句","关键词",0,0).get(0);
   check(h.snippet.equals("关键词在这里！") && h.start-h.offset==0);
   check(Search.find("蛋白质与细胞膜。","细胞膜 蛋白质",1,0).get(0).spans.size()==2);
-  System.out.println("15 search checks passed");
+  for(int mode=0;mode<3;mode++)for(String q:new String[]{"细胞膜 蛋白质","10^-2","无此词","103","细胞膜 无此词"}){
+   Search.Text text=new Search.Text(s);
+   boolean actual=!Search.find(s,q,mode,0).isEmpty();
+   check(!actual||Search.candidate(text.key,Search.terms(q),mode));
+  }
+  check(new Search.Text("Aa 汉 字 Ｂ ㍿⁻²").key.equals("aa汉字b株式会社^-2"));
+  System.out.println("31 search checks passed");
  }
 }

@@ -8,4 +8,13 @@
  <item name="android:navigationBarColor">#F7F7F2</item>
  <item name="android:statusBarColor">#F7F7F2</item>
 
-</style></resources>
+</style>
+<style name="EyeDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+ <item name="android:colorAccent">#125E4C</item>
+ <item name="android:colorBackground">#DFEFDB</item>
+ <item name="android:colorBackgroundFloating">#DFEFDB</item>
+ <item name="android:textColorPrimary">#162F2D</item>
+ <item name="android:textColorSecondary">#405D51</item>
+ <item name="android:windowBackground">@drawable/eye_dialog</item>
+</style>
+</resources>

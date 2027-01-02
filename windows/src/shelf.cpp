@@ -26,7 +26,7 @@ static const UINT WM_APP_INFO = WM_APP + 1;
 static const UINT WM_APP_UPGRADE = WM_APP + 2;
 static const UINT WM_APP_LINKS = WM_APP + 3;
 static const UINT_PTR TM_OPEN = 9001, TM_STARTUP = 9002, TM_REFRESH = 9003;
-static const int ID_SEARCH = 101, ID_MAXIMIZED = 102, ID_SHORTCUT = 303;
+static const int ID_SEARCH = 101, ID_MAXIMIZED = 102, ID_EYE = 103, ID_SHORTCUT = 303;
 static constexpr wchar_t MAXIMIZED_LABEL[] = L"以最大化窗口打开";
 
 struct ShelfInfoResult {
@@ -241,6 +241,10 @@ struct ShelfWindow {
     int hoverRow = -1;
     RECT paintedMain{}, paintedLink{}, paintedLocations{};
     bool tracking = false;
+    HWND eyeBox = nullptr;
+    bool eye = read_preferences("").eyeCare;
+    COLORREF panelColor() const { return eye ? RGB(223,239,219) : C_PAPER; }
+    COLORREF detailColor() const { return eye ? RGB(235,246,229) : RGB(255,255,255); }
     HWND maximizeBox = nullptr;
     bool openMaximized = false;
 
@@ -909,7 +913,7 @@ struct ShelfWindow {
         // background
         fill_rect(dc, {0, 0, W, H}, RGB(255, 255, 255));
         // left panel
-        fill_rect(dc, {0, 0, lw, H}, C_PAPER);
+        fill_rect(dc, {0, 0, lw, H}, panelColor());
         fill_rect(dc, {lw, 0, lw + 1, H}, RGB(221, 229, 223));
         HFONT f20b = ui_font(20, true), f15b = ui_font(15, true), f14b = ui_font(14, true), f13 = ui_font(13), f13b = ui_font(13, true), f12 = ui_font(12), f11 = ui_font(11);
         // header
@@ -919,10 +923,10 @@ struct ShelfWindow {
         draw_text(dc, f15b, L"添加 PDF", ab, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         // section
         std::wstring section = term.empty() ? (L"全部图书   " + std::to_wstring(grouped.size())) : (L"找到 " + std::to_wstring(visible.size()) + L" / " + std::to_wstring(grouped.size()) + L" 本");
-        draw_text(dc, f13b, section, {uipx(23), uipx(66), lw - uipx(20), uipx(92)}, C_SUB2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        draw_text(dc, f13b, section, {uipx(23), uipx(66), lw - uipx(129), uipx(92)}, C_SUB2, DT_END_ELLIPSIS | DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         // search box
         RECT sr = searchRect();
-        round_box(dc, sr, uipx(6), RGB(255, 255, 255), RGB(220, 227, 221));
+        round_box(dc, sr, uipx(6), detailColor(), RGB(220, 227, 221));
         // search icon
         int cx = sr.left + uipx(15), cy = sr.top + uipx(17);
         draw_ellipse(dc, {cx - uipx(6), cy - uipx(6), cx + uipx(4), cy + uipx(4)}, C_SUB2, std::max(1, uipx(2)));
@@ -951,7 +955,7 @@ struct ShelfWindow {
                 if (!savedList && (top < lt || top + rh > lb)) continue;
                 bool active = selected && path == *selected;
                 if (active) {
-                    fill_round(dc, {uipx(3), top + uipx(2), uipx(265), top + uipx(62)}, uipx(6), RGB(223, 237, 228));
+                    fill_round(dc, {uipx(3), top + uipx(2), uipx(265), top + uipx(62)}, uipx(6), eye ? RGB(195,223,198) : RGB(223, 237, 228));
                     fill_rect(dc, {uipx(3), top + uipx(10), uipx(6), top + uipx(52)}, C_GREEN);
                 }
                 // book icon / cover
@@ -1011,7 +1015,7 @@ struct ShelfWindow {
         draw_text(dc, ui_font(16), pendingUpdate ? L"管理 · 待重试  ▾" : L"管理  ▾", manageRect(), C_GREEN, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         // right: artwork + detail
         RECT ar = artRect(), dr = detailRect();
-        fill_rect(dc, ar, RGB(230, 238, 231));
+        fill_rect(dc, ar, eye ? RGB(200,222,199) : RGB(230, 238, 231));
         SaveDC(dc); IntersectClipRect(dc, ar.left, ar.top, ar.right, ar.bottom);
         // decorative contour lines
         int aw = ar.right - ar.left, ah = ar.bottom - ar.top;
@@ -1044,7 +1048,7 @@ struct ShelfWindow {
             fill_rect(dc, {bx + sz / 7, by - sz / 18, bx + sz / 7 + sz / 9, lr.bottom - sz / 5}, RGB(181, 220, 201));
         }
         // detail panel
-        fill_rect(dc, dr, RGB(255, 255, 255));
+        fill_rect(dc, dr, detailColor());
         int dw = dr.right - dr.left;
         HFONT f23b = ui_font(23, true);
         std::wstring title;
@@ -1316,13 +1320,26 @@ static LRESULT CALLBACK shelf_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         }
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN:
-            if ((HWND)l == sw->maximizeBox) {
+            if ((HWND)l == sw->maximizeBox || (HWND)l == sw->eyeBox) {
+                COLORREF bg = (HWND)l == sw->eyeBox ? sw->panelColor() : sw->detailColor();
                 SetTextColor((HDC)w, C_SUB2);
-                SetBkColor((HDC)w, RGB(255,255,255));
-                return (LRESULT)GetStockObject(WHITE_BRUSH);
+                SetBkColor((HDC)w, bg);
+                SetDCBrushColor((HDC)w, bg);
+                return (LRESULT)GetStockObject(DC_BRUSH);
             }
             break;
         case WM_COMMAND: {
+            if (LOWORD(w) == ID_EYE && HIWORD(w) == BN_CLICKED && (HWND)l == sw->eyeBox) {
+                try {
+                    write_preference(&Preferences::eyeCare, !sw->eye);
+                    sw->eye = !sw->eye;
+                    set_paper_theme(sw->eye);
+                    sw->search.bg = sw->detailColor();
+                    SendMessageW(sw->eyeBox, BM_SETCHECK, sw->eye ? BST_CHECKED : BST_UNCHECKED, 0);
+                    RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                } catch (...) { msg_error(h, L"无法保存书架默认显示模式"); }
+                return 0;
+            }
             if (LOWORD(w) == ID_MAXIMIZED && HIWORD(w) == BN_CLICKED && (HWND)l == sw->maximizeBox) {
                 if (sw->info) sw->setMaximized(sw->info->key, sw->info->stamp, !sw->openMaximized);
                 return 0;
@@ -1477,6 +1494,7 @@ int run_shelf() {
     int w = std::min(uipx(956), screenW - 32), h = std::min(uipx(660), screenH - 80);
     int x = std::max(0, (screenW - w) / 2), y = std::max(0, (screenH - h) / 2 - 32);
     ShelfWindow sw;
+    set_paper_theme(sw.eye);
     sw.instanceTag = gate.tag;
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"PDF 书架", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, nullptr, nullptr, wc.hInstance, &sw);
     if (!hwnd) return 1;
@@ -1485,7 +1503,13 @@ int run_shelf() {
     RECT cr; GetClientRect(hwnd, &cr); sw.W = cr.right; sw.H = cr.bottom;
     SetPropW(hwnd, to_wide(gate.tag).c_str(), (HANDLE)1);
     DragAcceptFiles(hwnd, TRUE);
-    sw.search.create(hwnd, ID_SEARCH, 14, false, RGB(255, 255, 255), C_INK);
+    sw.search.create(hwnd, ID_SEARCH, 14, false, sw.detailColor(), C_INK);
+    sw.eyeBox = CreateWindowExW(0, L"BUTTON", L"默认护眼模式",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_CHECKBOX, sw.LW()-uipx(124), uipx(66), uipx(108), uipx(26),
+        hwnd, (HMENU)(INT_PTR)ID_EYE, wc.hInstance, nullptr);
+    if (!sw.eyeBox) throw std::runtime_error("无法创建显示模式选项");
+    SendMessageW(sw.eyeBox, WM_SETFONT, (WPARAM)ui_font(13), FALSE);
+    SendMessageW(sw.eyeBox, BM_SETCHECK, sw.eye ? BST_CHECKED : BST_UNCHECKED, 0);
     sw.maximizeBox = CreateWindowExW(0, L"BUTTON", MAXIMIZED_LABEL,
         WS_CHILD | WS_TABSTOP | BS_CHECKBOX, 0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)ID_MAXIMIZED, wc.hInstance, nullptr);
     if (!sw.maximizeBox) throw std::runtime_error("无法创建窗口偏好选项");

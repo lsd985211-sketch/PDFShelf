@@ -403,7 +403,8 @@ void ReaderWindow::moreMenu() {
     int sx = anchor.x, sy = anchor.y;
     std::vector<MenuItem> items;
     items.push_back({500, full ? L"切换到最大化" : L"切换到全屏"});
-    items.push_back({510, prefs.eyeCare ? L"切换到普通模式" : L"切换到护眼模式"});
+    items.push_back({510, prefs.eyeCare ? L"本书切换到普通模式" : L"本书切换到护眼模式"});
+    if (prefs.customEyeCare) items.push_back({512, L"本书恢复跟随书架"});
     items.push_back({501, L"框选区域"});
     items.push_back({502, L"添加书签\tCtrl+B"});
     items.push_back({503, showInk ? L"隐藏批注" : L"显示批注"});
@@ -418,12 +419,25 @@ void ReaderWindow::moreMenu() {
     int cmd = popup_menu(hwnd, sx, sy, items);
     switch (cmd) {
         case 500: toggleFull(); break;
-        case 510: {
-            prefs.eyeCare=!prefs.eyeCare;
+        case 510:
+        case 512: {
+            try {
+                if (cmd == 512) {
+                    write_book_eye(key, std::nullopt);
+                    prefs.eyeCare = read_preferences("").eyeCare;
+                } else {
+                    write_book_eye(key, !prefs.eyeCare);
+                    prefs.eyeCare = !prefs.eyeCare;
+                }
+                prefs.customEyeCare = cmd == 510;
+                set_paper_theme(prefs.eyeCare);
+                for (auto *field : {&pageInput,&printInput,&keywordInput,&rankInput,&panelInput}) {
+                    field->bg=C_FIELD; field->fg=C_FG;
+                    if (field->hwnd) InvalidateRect(field->hwnd,nullptr,TRUE);
+                }
+            } catch (...) { say(L"无法保存本书显示模式，已保留原设置"); break; }
             surfaceFrame.reset();
             if (!prefs.eyeCare) std::vector<uint8_t>().swap(paperPixels);
-            try { write_preference(&Preferences::eyeCare,prefs.eyeCare); }
-            catch (...) { say(L"已切换显示模式，但未能保存偏好"); }
             break;
         }
         case 501: beginArea(); break;
@@ -1029,7 +1043,7 @@ void ReaderWindow::paintBar(HDC dc) {
         const bool find = barMode == BarMode::Find;
         auto &buttons = find ? findButtons : barButtons;
         auto &labels = find ? findLabels : barLabels;
-        round_box(dc, find ? findBarRect : barRect, uipx(16), C_DARK, RGB(61,70,80));
+        round_box(dc, find ? findBarRect : barRect, uipx(16), C_DARK, C_BORDER);
         for (auto r : {find ? keywordRect : pageInputRect, find ? rankRect : printInputRect})
             if (r.right > r.left) fill_round(dc, r, uipx(8), C_FIELD);
         const UINT center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
@@ -1226,7 +1240,7 @@ void ReaderWindow::paintPanel(HDC dc) {
 #ifdef PDFSHELF_TEST
     ++panelPaints;
 #endif
-    round_box(dc, pr, uipx(16), C_DARK, RGB(67, 77, 88));
+    round_box(dc, pr, uipx(16), C_DARK, C_BORDER);
     int left = pr.left + uipx(10), right = pr.right - uipx(10);
     HFONT f13 = ui_font(15), f14 = ui_font(16), f12 = ui_font(14), f16b = ui_font(18, true);
     std::wstring title;
@@ -1268,7 +1282,7 @@ void ReaderWindow::paintPanel(HDC dc) {
         else fr = {pr.left + uipx(52), pr.top + uipx(76), right - uipx(12), pr.top + uipx(104)};
         panelInputRect = fr;
         draw_text(dc, f13, panel == PanelKind::Notes ? L"" : L"筛选", {pr.left + uipx(14), fr.top, fr.left - uipx(4), fr.bottom}, C_SUB, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        round_box(dc, fr, uipx(4), C_FIELD, RGB(67, 77, 88));
+        round_box(dc, fr, uipx(4), C_FIELD, C_BORDER);
         if (panelInputMode && panelInput.hwnd && !panelInput.shown()) {
             std::wstring ph = panel == PanelKind::Notes ? L"搜索摘录和批注，空格分隔多个词" : panel == PanelKind::Thumbs ? L"PDF 页码或“印刷 12”" : L"输入关键词，空格分隔多个词";
             draw_text(dc, f13, ph, {fr.left + uipx(6), fr.top, fr.right - uipx(4), fr.bottom}, C_SUB, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);

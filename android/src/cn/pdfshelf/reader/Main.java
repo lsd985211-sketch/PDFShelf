@@ -32,12 +32,12 @@ public final class Main extends Activity {
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     final ExecutorService searcher=Executors.newSingleThreadExecutor();
     Library library;SharedPreferences prefs;
-    LinearLayout root,header,footer,topBar,toolBar,bottomBar,searchBar,side,body;
+    LinearLayout root,header,footer,topBar,toolBar,bottomBar,searchBar,side,body,selectionBar;
     TextView indicator,returnLabel,titleText;
     GridView grid;
     ArrayList<JSONObject> books;
     String key,title,password="",filter="",category="";
-    Reader reader;boolean dark,skipTables=true,bars=true,wide,busy;
+    Reader reader;boolean eye,skipTables=true,bars=true,wide,busy;
     ChapterTree tree;
     ArrayList<Engine.Chapter> chapters=new ArrayList<>();
     ArrayDeque<JSONObject> back=new ArrayDeque<>(),forward=new ArrayDeque<>(),undo=new ArrayDeque<>();
@@ -55,6 +55,11 @@ public final class Main extends Activity {
     String query="";
     ArrayList<Search.Hit> results=new ArrayList<>();
     volatile int generation;
+    boolean searching;
+    int scannedPages;
+    TextView progress;
+    Runnable updateResults;
+    final HashMap<Integer,List<Search.Hit>> hitsByPage=new HashMap<>();
     final LruCache<Integer,Bitmap> thumbs=new LruCache<Integer,Bitmap>((int)Math.min(10L<<20,Runtime.getRuntime().maxMemory()/24)){
         protected int sizeOf(Integer page,Bitmap image){return image.getAllocationByteCount();}
     };
@@ -73,11 +78,11 @@ public final class Main extends Activity {
     TextView bold(String s,int size,int c){TextView t=text(s,size,c);t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
     TextView btn(String s,View.OnClickListener click){
         TextView v=bold(s,14,TEAL);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setMinWidth(dp(48));pad(v,10,5);
-        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x30268576),null,bg(WHITE,12)));v.setOnClickListener(click);return v;
+        v.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x30268576),null,bg(surface(),12)));v.setOnClickListener(click);return v;
     }
     TextView primary(String s,View.OnClickListener click){TextView v=btn(s,click);v.setTextColor(WHITE);v.setBackground(bg(TEAL,14));pad(v,17,6);return v;}
     EditText field(String hint,String value){
-        EditText v=new EditText(this);v.setTextSize(16);v.setTextColor(INK);v.setHintTextColor(MUTED);v.setHint(hint);v.setText(value);v.setSingleLine(true);v.setMinHeight(dp(48));pad(v,14,9);v.setBackground(bg(0xffebefea,12));return v;
+        EditText v=new EditText(this);v.setTextSize(16);v.setTextColor(INK);v.setHintTextColor(MUTED);v.setHint(hint);v.setText(value);v.setSingleLine(true);v.setMinHeight(dp(48));pad(v,14,9);v.setBackground(bg(eye?0xffcfe5cb:0xffebefea,12));return v;
     }
     void watch(EditText t,Consumer<String> update){
         t.addTextChangedListener(new TextWatcher(){
@@ -88,21 +93,21 @@ public final class Main extends Activity {
     }
     void line(LinearLayout l){View v=new View(this);v.setBackgroundColor(0xffdfe7e2);l.addView(v,MATCH,dp(1));}
     void menu(String title,String[] labels,Consumer<Integer> on){
-        new AlertDialog.Builder(this).setTitle(title).setItems(labels,(d,i)->on.accept(i)).setNegativeButton("取消",null).show();
+        alert().setTitle(title).setItems(labels,(d,i)->on.accept(i)).setNegativeButton("取消",null).show();
     }
     AlertDialog.Builder form(String name,View v){
         LinearLayout h=col();pad(h,20,14);h.addView(v,MATCH,WRAP);ScrollView sc=new ScrollView(this);sc.addView(h);
-        return new AlertDialog.Builder(this).setTitle(name).setView(sc).setNegativeButton("取消",null);
+        return alert().setTitle(name).setView(sc).setNegativeButton("取消",null);
     }
     void prompt(String label,String initial,Consumer<String> fn){
         EditText t=field(label,initial);t.selectAll();form(label,t).setPositiveButton("确定",(d,i)->{String s=t.getText().toString().trim();if(!s.isEmpty())fn.accept(s);}).show();
     }
     void confirm(String label,String message,Runnable done){
-        new AlertDialog.Builder(this).setTitle(label).setMessage(message).setPositiveButton("确定",(d,i)->done.run()).setNegativeButton("取消",null).show();
+        alert().setTitle(label).setMessage(message).setPositiveButton("确定",(d,i)->done.run()).setNegativeButton("取消",null).show();
     }
     public void onCreate(Bundle state){
         super.onCreate(state);worker.execute(()->ImageClip.clean(this,null));
-        library=new Library(this);prefs=getSharedPreferences("reader",MODE_PRIVATE);dark=prefs.getBoolean("dark",false);skipTables=prefs.getBoolean("skip",true);
+        library=new Library(this);prefs=getSharedPreferences("reader",MODE_PRIVATE);skipTables=prefs.getBoolean("skip",true);
         root=col();root.setBackgroundColor(PAPER);setContentView(root);
         if(Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);
@@ -138,7 +143,7 @@ public final class Main extends Activity {
         if(!incoming.isEmpty())ui.postDelayed(deliver,120);
     }
     void chooseAgain(){
-        new AlertDialog.Builder(this).setTitle("请重新选择 PDF")
+        alert().setTitle("请重新选择 PDF")
             .setMessage("没有收到可读取的 PDF。可以在系统文件选择器中直接选取原文件。")
             .setPositiveButton("选择 PDF",(d,i)->pick(IMPORT)).setNegativeButton("取消",null).show();
     }
@@ -168,18 +173,49 @@ public final class Main extends Activity {
     public void onTrimMemory(int level){
         super.onTrimMemory(level);
         if(level>=TRIM_MEMORY_RUNNING_LOW){
-            thumbs.evictAll();pageText.evictAll();
+            thumbs.evictAll();covers.evictAll();pageText.evictAll();
             if(reader!=null)reader.releaseMemory();
             if(reader!=null&&!worker.isShutdown())worker.execute(()->com.artifex.mupdf.fitz.Context.shrinkStore(25));
         }
     }
     protected void onPause(){resumed=false;ui.removeCallbacks(deliver);stopPaging();if(reader!=null){reader.interruptGesture();status();}save();super.onPause();}
-    protected void onDestroy(){incoming.clear();ui.removeCallbacks(deliver);if(reader!=null)closeDoc();generation++;worker.execute(()->library.db.close());worker.shutdown();searcher.shutdownNow();super.onDestroy();}
+    protected void onDestroy(){incoming.clear();ui.removeCallbacks(deliver);if(reader!=null)closeDoc();generation++;worker.execute(()->library.db.close());worker.shutdown();searcher.shutdownNow();coverLoader.shutdownNow();super.onDestroy();}
+    AlertDialog.Builder alert(){
+        return eye?new AlertDialog.Builder(this,R.style.EyeDialog):new AlertDialog.Builder(this);
+    }
+    int surface(){return eye?0xffebf6e5:WHITE;}
+    int accentSurface(){return eye?0xffc1dfbe:MINT;}
+    boolean defaultEye(){return prefs.getBoolean("eye",false);}
+    int paper(){return eye?0xffdfefdb:PAPER;}
+    void bookMode(int mode){
+        SharedPreferences.Editor change=prefs.edit();
+        if(mode<0)change.remove(key+".display");else change.putInt(key+".display",mode);
+        change.apply();loadMode();
+        // Recreate also the button drawables, side panels and search controls.
+        buildReader();reader.invalidate();
+    }
+    void loadMode(){
+        int mode=prefs.getInt(key+".display",-1);
+        eye=ReadingRules.eye(defaultEye(),mode>=0,mode==1);
+    }
+    void systemBars(){
+        Window w=getWindow();
+        w.setStatusBarColor(paper());w.setNavigationBarColor(paper());
+    }
     void shelf(){
+        eye=defaultEye();systemBars();
         wide=getResources().getConfiguration().screenWidthDp>=720;
-        root.removeAllViews();root.setBackgroundColor(PAPER);
+        root.removeAllViews();root.setBackgroundColor(paper());
         LinearLayout h=row();pad(h,wide?30:16,14);
-        flex(h,bold("PDF 书架",25,INK));h.addView(btn("管理",v->manage()));root.addView(h,MATCH,WRAP);
+        flex(h,bold("PDF 书架",wide?25:21,INK));
+        TextView mode=btn(eye?"默认护眼 ✓":"默认普通",v->{
+            int first=grid.getFirstVisiblePosition();
+            int y=grid.getChildCount()==0?0:grid.getChildAt(0).getTop()-grid.getPaddingTop();
+            prefs.edit().putBoolean("eye",!eye).remove("dark").apply();
+            shelf();grid.setSelectionFromTop(first,y);
+        });
+        pad(mode,7,3);mode.setTextSize(13);mode.setBackground(bg(eye?0xffc1dfbe:WHITE,12));
+        h.addView(mode);h.addView(btn("管理",v->manage()));root.addView(h,MATCH,WRAP);
         LinearLayout find=row();pad(find,wide?30:16,2);EditText f=field("搜索书名或分类",filter);flex(find,f);
         find.addView(btn(category.isEmpty()?"全部 ▾":category+" ▾",v->categories()));root.addView(find,MATCH,WRAP);
         LinearLayout cap=row();pad(cap,wide?30:16,10);indicator=bold("",14,MUTED);flex(cap,indicator);cap.addView(btn("最近阅读 ↓",v->sort()));root.addView(cap,MATCH,WRAP);
@@ -194,12 +230,41 @@ public final class Main extends Activity {
         TextView tip=text("在文件管理器点 PDF，选择「PDF 书架」。\n阅读和批注都保存在本机。",15,MUTED);tip.setGravity(Gravity.CENTER);empty.addView(tip);
         empty.addView(btn("打开示例书 · 微观图谱",v->sample()));
         flex(root,empty);grid.setEmptyView(empty);
-        LinearLayout add=row();pad(add,16,9);add.setBackgroundColor(WHITE);
+        LinearLayout add=row();pad(add,16,9);add.setBackgroundColor(eye?0xffebf6e5:WHITE);
         TextView folder=btn("按文件夹添加",v->pick(FOLDER));pad(folder,8,0);folder.setTextSize(13);
         add.addView(folder);add.addView(new View(this),dp(8),1);
         TextView files=primary("打开 PDF",v->pick(IMPORT));files.setContentDescription("打开 PDF，支持多选并添加到书架");pad(files,5,0);flex(add,files);
         root.addView(add,MATCH,WRAP);
         watch(f,s->{filter=s;refresh();});refresh();
+    }
+    final ExecutorService coverLoader=Executors.newSingleThreadExecutor();
+    final LruCache<String,Bitmap> covers=new LruCache<String,Bitmap>((int)Math.min(6L<<20,Runtime.getRuntime().maxMemory()/32)){
+        protected int sizeOf(String key,Bitmap image){return image.getAllocationByteCount();}
+    };
+    void bindCover(ImageView view,String book){
+        view.setTag(book);
+        Bitmap cached=covers.get(book);
+        if(cached!=null){view.setImageBitmap(cached);return;}
+        view.setImageResource(R.drawable.book);
+        // The grid may request the same cell repeatedly during measurement.
+        // Only load attached cells and drop queued reads after a rebind.
+        view.post(()->{
+            if(isDestroyed()||!view.isAttachedToWindow()||!book.equals(view.getTag()))return;
+            coverLoader.execute(()->{
+                try{
+                    Bitmap b=covers.get(book);
+                    if(b==null){
+                        b=BitmapFactory.decodeFile(library.cover(book).getPath());
+                        if(b==null)return;
+                        covers.put(book,b);
+                    }
+                    Bitmap image=b;
+                    ui.post(()->{
+                        if(!isDestroyed()&&view.isAttachedToWindow()&&book.equals(view.getTag()))view.setImageBitmap(image);
+                    });
+                }catch(RuntimeException|OutOfMemoryError ignored){}
+            });
+        });
     }
     void refresh(){
         if(reader!=null||grid==null)return;
@@ -214,15 +279,23 @@ public final class Main extends Activity {
             public Object getItem(int i){return books.get(i);}
             public long getItemId(int i){return i;}
             public View getView(int i,View reuse,ViewGroup parent){
-                JSONObject b=books.get(i);String k=b.optString("key");LinearLayout card=col();
-                ImageView cover=new ImageView(Main.this);cover.setBackground(bg(0xffe3ebe5,8));cover.setScaleType(ImageView.ScaleType.FIT_CENTER);cover.setClipToOutline(true);
-                cover.setImageBitmap(BitmapFactory.decodeFile(library.cover(k).getPath()));
-                if(cover.getDrawable()==null)cover.setImageResource(R.drawable.book);
-                card.addView(cover,MATCH,dp(wide?211:186));
-                TextView name=bold(b.optString("name"),16,INK);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);name.setPadding(0,dp(8),0,dp(4));card.addView(name);
+                JSONObject b=books.get(i);String k=b.optString("key");
+                LinearLayout card=reuse instanceof LinearLayout?(LinearLayout)reuse:col();
+                if(card.getChildCount()==0){
+                    ImageView cover=new ImageView(Main.this);cover.setBackground(bg(0xffe3ebe5,8));
+                    cover.setScaleType(ImageView.ScaleType.FIT_CENTER);cover.setClipToOutline(true);
+                    card.addView(cover,MATCH,dp(wide?211:186));
+                    TextView name=bold("",16,INK);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+                    name.setPadding(0,dp(8),0,dp(4));card.addView(name);
+                    TextView p=text("",12,MUTED);p.setSingleLine();card.addView(p);
+                    card.addView(new ProgressBar(Main.this,null,android.R.attr.progressBarStyleHorizontal),MATCH,dp(13));
+                }
+                bindCover((ImageView)card.getChildAt(0),k);
+                ((TextView)card.getChildAt(1)).setText(b.optString("name"));
                 JSONObject pos=library.get(k,"view");int all=b.optInt("pages",1);int page=pos==null?0:1+pos.optInt("pos");
-                TextView p=text((page==0?"未读":page+" / "+all+" 页")+"   "+b.optString("group"),12,MUTED);p.setSingleLine();card.addView(p);
-                ProgressBar line=new ProgressBar(Main.this,null,android.R.attr.progressBarStyleHorizontal);line.setProgress(page*100/Math.max(all,1));card.addView(line,MATCH,dp(13));return card;
+                ((TextView)card.getChildAt(2)).setText((page==0?"未读":page+" / "+all+" 页")+"   "+b.optString("group"));
+                ((ProgressBar)card.getChildAt(3)).setProgress(page*100/Math.max(all,1));
+                return card;
             }
         });
     }
@@ -245,7 +318,8 @@ public final class Main extends Activity {
                     sm.requestPinShortcut(new ShortcutInfo.Builder(this,k).setShortLabel(b.optString("name")).setIntent(it).setIcon(Icon.createWithResource(this,R.drawable.book)).build(),null);
                 }else toast("当前桌面不支持固定快捷方式");
             }else confirm("移出书架","移除应用内的 PDF 副本，保留笔记和进度。原文件不受影响。",()->{
-                library.remove(k,"book");library.pdf(k).delete();library.cover(k).delete();refresh();
+                library.remove(k,"book");covers.remove(k);library.pdf(k).delete();library.cover(k).delete();
+                searcher.execute(()->PageIndex.remove(getCacheDir(),k));refresh();
             });
         });
     }
@@ -258,10 +332,10 @@ public final class Main extends Activity {
             if(i==4)sample();else if(i==0)pick(BACKUP);
             else if(i==1)confirm("补入阅读记录","只补入缺失记录，已有进度和同编号批注不覆盖。原 PDF 需要另行导入。",()->pick(RESTORE));
             else if(i==2)info("操作指南","从文件管理器打开 PDF，选择「PDF 书架」。也可点书架底部「打开 PDF」，长按文件可多选。也可在文件管理器分享 PDF 到书架，或按文件夹勾选。导入会在应用内保留副本。长按封面可改名、分类或固定到桌面。\n\n单击插图查看，点击底部页码跳转。上下滑动连续阅读，双击或双指缩放。点左右边缘翻页，点中央隐藏工具栏。长按并拖动选字，靠近上下边缘停住可跨页，移回正文即停。扫描页可用框选。批注可从相册多选图片或粘贴图片。目录点箭头收放，点标题跳转。\n\n阅读备份包含进度、书签、笔记和配图，不含原书。卸载前请先备份。");
-            else try(InputStream in=getAssets().open("LICENSE.txt")){info("PDF 书架 · 1.0.0","正式版  ·  MuPDF 1.28.5\n© Artifex Software, Inc.\nAGPL-3.0-or-later，源代码随安装包提供。\n\n"+new String(bytes(in,100000),"UTF-8"));}catch(Exception e){error(e);}
+            else try(InputStream in=getAssets().open("LICENSE.txt")){info("PDF 书架 · 1.1.0","正式版  ·  MuPDF 1.28.5\n© Artifex Software, Inc.\nAGPL-3.0-or-later，源代码随安装包提供。\n\n"+new String(bytes(in,100000),"UTF-8"));}catch(Exception e){error(e);}
         });
     }
-    void info(String name,String message){new AlertDialog.Builder(this).setTitle(name).setMessage(message).setPositiveButton("知道了",null).show();}
+    void info(String name,String message){alert().setTitle(name).setMessage(message).setPositiveButton("知道了",null).show();}
     // Only consume caller-granted content URIs. Never resolve raw filesystem paths.
     static List<Uri> selectedFiles(Intent it,boolean shared){
         LinkedHashSet<Uri> files=new LinkedHashSet<>();
@@ -318,7 +392,7 @@ public final class Main extends Activity {
                     int count=uris.size();
                     if(count==0){toast("此文件夹没有 PDF，请直接选择放书的子文件夹");return;}
                     boolean[] checked=new boolean[count];Arrays.fill(checked,true);
-                    AlertDialog d=new AlertDialog.Builder(this).setTitle("添加书籍 · "+count+" 本")
+                    AlertDialog d=alert().setTitle("添加书籍 · "+count+" 本")
                         .setMultiChoiceItems(labels.toArray(new String[0]),checked,(dialog,i,on)->checked[i]=on)
                         .setPositiveButton("添加",null).setNeutralButton("全不选",null).setNegativeButton("取消",null).show();
                     Runnable update=()->{
@@ -409,12 +483,16 @@ public final class Main extends Activity {
         worker.execute(()->{
             int ok=0,added=0;String last="",reason="";boolean denied=false;
             int index=0;
+            Document ready=null;
             for(Uri u:uris){
                 int number=++index;
                 if(uris.size()>1)ui.post(()->{if(!isDestroyed()&&reader==null)indicator.setText("正在添加 "+number+" / "+uris.size()+" 本…");});
                 String k=null;
                 try{
-                    k=u==null?library.sample():library.cache(u,false);JSONObject b=library.get(k,"book");
+                    k=u==null?library.sample():library.cache(u,false,uris.size()==1?bytes->ui.post(()->{
+                        if(!isDestroyed()&&reader==null&&busy)indicator.setText("正在导入 · "+(bytes>>20)+" MB");
+                    }):null);
+                    JSONObject b=library.get(k,"book");
                     if(b==null){
                         Document doc=Document.openDocument(library.pdf(k).getPath());
                         try{
@@ -422,11 +500,12 @@ public final class Main extends Activity {
                             boolean locked=doc.needsPassword();
                             if(!locked){
                                 if(doc.countPages()<1)throw new IOException("PDF 没有页面");
-                                cover(k,doc);
+                                if(uris.size()>1)cover(k,doc);
                             }
                             library.put(k,"book",obj("key",k,"name",u==null?"微观图谱 · 细胞与结构":library.name(u),"pages",locked?0:doc.countPages()));
                             added++;
-                        }finally{doc.destroy();}
+                            if(!locked&&uris.size()==1){ready=doc;doc=null;}
+                        }finally{if(doc!=null)doc.destroy();}
                     }
                     last=k;ok++;
                 }catch(Exception|OutOfMemoryError|LinkageError e){
@@ -436,9 +515,16 @@ public final class Main extends Activity {
                 }
             }
             int n=ok,fresh=added;String book=last,why=reason;boolean retry=denied;
-            ui.post(()->{if(isDestroyed())return;busy=false;
-                if(reader==null){category="";filter="";refresh();}
+            Document prepared=ready;
+            ui.post(()->{
+                if(isDestroyed()||isFinishing()){if(prepared!=null)prepared.destroy();return;}
+                busy=false;
+                if(reader==null){category="";filter="";if(uris.size()!=1||n!=1)refresh();}
                 if(uris.size()==1){
+                    if(prepared!=null&&resumed&&hasWindowFocus()){
+                        openPrepared(book,"",prepared);return;
+                    }
+                    if(prepared!=null)prepared.destroy();
                     if(n==1)incoming.addFirst(()->open(book,""));
                     else if(retry)incoming.addFirst(this::chooseAgain);
                     else toast("未能打开 PDF · "+why);
@@ -451,20 +537,33 @@ public final class Main extends Activity {
     void cover(String k,Document doc){
         try(FileOutputStream out=new FileOutputStream(library.cover(k))){
             Bitmap b=Engine.thumbnail(doc,0);b.compress(Bitmap.CompressFormat.JPEG,88,out);b.recycle();
-        }catch(Exception ignored){}
+        }catch(Exception|OutOfMemoryError ignored){library.cover(k).delete();}
     }
     void open(String k,String pass){
         if(busy||k==null||!k.matches("[0-9a-f]{64}"))return;
         if(reader!=null&&k.equals(key)){toast("已在阅读这本书");return;}
+        openPrepared(k,pass,null);
+    }
+    void openPrepared(String k,String pass,Document prepared){
         JSONObject b=library.get(k,"book");
-        if(b==null||!library.pdf(k).isFile()){toast("请重新导入原书");return;}
+        if(b==null||!library.pdf(k).isFile()){
+            if(prepared!=null)prepared.destroy();
+            toast("请重新导入原书");return;
+        }
         busy=true;if(reader==null)indicator.setText("正在打开…");worker.execute(()->{
             try{
-                Document d=Engine.open(library.pdf(k),pass);
-                int count=d.countPages();ArrayList<Engine.Chapter> toc=new ArrayList<>();
-                try{Engine.outline(d,d.loadOutline(),toc,0);}catch(RuntimeException ignored){}
-                if(b.optInt("pages")==0)cover(k,d);
-                library.put(k,"book",change(b,"pages",count));
+                Document d=prepared!=null?prepared:Engine.open(library.pdf(k),pass);
+                int count;
+                boolean canCopy;
+                ArrayList<JSONObject> notes;
+                JSONObject position;
+                try{
+                    count=d.countPages();
+                    canCopy=d.hasPermission(Document.PERMISSION_COPY);
+                    if(b.optInt("pages")!=count)library.put(k,"book",change(b,"pages",count));
+                    notes=library.list(k);
+                    position=library.get(k,"view");
+                }catch(RuntimeException|OutOfMemoryError error){d.destroy();throw error;}
                 ui.post(()->{
                     if(isDestroyed()||isFinishing()){d.destroy();return;}
                     if(reader!=null){
@@ -474,15 +573,15 @@ public final class Main extends Activity {
                         if(!saveProgress()){d.destroy();busy=false;return;}
                         closeDoc();
                     }
-                    busy=false;password=pass;key=k;title=b.optString("name");chapters=toc;
-                    reader=new Reader(this,d,count);reader.notes.addAll(library.list(k));bars=true;
-                    reader.initial(library.get(k,"view"));
-                    int[] levels=new int[toc.size()];
-                    for(int i=0;i<levels.length;i++)levels[i]=toc.get(i).level;
-                    tree=new ChapterTree(levels,prefs.getString(k+".folds",null),chapterAt(reader.pg));
-                    buildReader();Reader r=reader;r.postDelayed(r::startNumbers,420);
+                    busy=false;password=pass;key=k;title=b.optString("name");loadMode();
+                    chapters=new ArrayList<>();tree=new ChapterTree(new int[0],null,-1);
+                    reader=new Reader(this,d,count);reader.canCopy=canCopy;reader.notes.addAll(notes);bars=true;
+                    reader.initial(position);buildReader();ui.post(deliver);
+                    Reader opened=reader;
+                    // Fallback if the initial page is damaged or cannot be rendered.
+                    opened.postDelayed(()->afterPaint(opened),1800);
                 });
-            }catch(Exception|LinkageError e){ui.post(()->{
+            }catch(Exception|LinkageError|OutOfMemoryError e){ui.post(()->{
                 if(isDestroyed())return;busy=false;refresh();if("需要密码".equals(e.getMessage())){
                     EditText f=field("PDF 密码","");f.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
                     form(pass.isEmpty()?"打开加密文档":"密码不正确，请重试",f).setPositiveButton("打开",(d,i)->open(k,f.getText().toString())).show();
@@ -491,17 +590,40 @@ public final class Main extends Activity {
         });
     }
 
+    Dialog outlineDialog;
+    void afterPaint(Reader r){
+        if(r!=reader||r.metadataStarted)return;
+        r.metadataStarted=true;
+        String book=key;
+        worker.execute(()->{
+            if(r.closed)return;
+            ArrayList<Engine.Chapter> toc=new ArrayList<>();
+            try{Engine.outline(r.doc,r.doc.loadOutline(),toc,0);}catch(RuntimeException|OutOfMemoryError ignored){}
+            int[] levels=new int[toc.size()];
+            for(int i=0;i<levels.length;i++)levels[i]=toc.get(i).level;
+            ui.post(()->{
+                if(r!=reader)return;
+                chapters=toc;r.outlineReady=true;
+                tree=new ChapterTree(levels,prefs.getString(book+".folds",null),chapterAt(r.pg));
+                if(wide&&panel==0)fillSide();
+                if(outlineDialog!=null&&outlineDialog.isShowing())
+                    outlineDialog.setContentView(makePanel(0,outlineDialog));
+            });
+            if(!r.closed&&library.cover(book).length()==0)cover(book,r.doc);
+        });
+        r.postDelayed(r::startNumbers,850);
+    }
     void buildReader(){
         Configuration config=getResources().getConfiguration();
         wide=config.screenWidthDp>=720&&config.screenHeightDp>=480;
-        reader.interruptGesture();
+        reader.interruptGesture();systemBars();
         if(reader.getParent()!=null)((ViewGroup)reader.getParent()).removeView(reader);
         root.removeAllViews();
         // Keep the document surface at a fixed size, even when the controls are hidden.
         FrameLayout stage=new FrameLayout(this);stage.setMotionEventSplittingEnabled(false);flex(root,stage);
         body=row();stage.addView(body,MATCH,MATCH);
         header=col();footer=col();
-        header.setBackgroundColor(PAPER);footer.setBackgroundColor(PAPER);
+        root.setBackgroundColor(paper());header.setBackgroundColor(paper());footer.setBackgroundColor(paper());
         header.setClickable(true);footer.setClickable(true);
         stage.addView(header,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.TOP));
         stage.addView(footer,new FrameLayout.LayoutParams(MATCH,WRAP,Gravity.BOTTOM));
@@ -509,32 +631,40 @@ public final class Main extends Activity {
         topBar.addView(btn("‹ 书架",v->leave()));
         titleText=bold(title,16,INK);titleText.setSingleLine();titleText.setEllipsize(TextUtils.TruncateAt.END);flex(topBar,titleText);
         topBar.addView(btn("搜索",v->searchForm()));topBar.addView(btn("更多",v->more()));header.addView(topBar,MATCH,WRAP);
-        toolBar=row();toolBar.setBackgroundColor(WHITE);String[] tabs={"目录","缩略图","书签","笔记","选字","框选"};
+        toolBar=row();toolBar.setBackgroundColor(surface());String[] tabs={"目录","缩略图","书签","笔记","选字","框选"};
         for(int i=0;i<tabs.length;i++){
             int n=i;TextView v=btn(tabs[i],a->{if(n<4)showPanel(n);else startMode(n-3);});pad(v,1,0);flex(toolBar,v);
         }
         header.addView(toolBar,MATCH,WRAP);
         side=col();
         stage.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fitSide());
-        side.setBackgroundColor(WHITE);body.addView(side,dp(272),MATCH);
+        side.setBackgroundColor(surface());body.addView(side,dp(272),MATCH);
         body.addView(reader,new LinearLayout.LayoutParams(0,MATCH,1));reader.requestFocus();
         if(wide&&panel==-1)panel=0;
         if(wide&&panel>=0)fillSide();else side.setVisibility(View.GONE);
-        searchBar=row();searchBar.setBackgroundColor(MINT);returnLabel=text("",13,TEAL);pad(returnLabel,8,1);returnLabel.setOnClickListener(v->showPanel(4));flex(searchBar,returnLabel);
+        searchBar=row();searchBar.setBackgroundColor(accentSurface());returnLabel=btn("",v->showPanel(4));returnLabel.setTextSize(13);pad(returnLabel,1,1);
+        returnLabel.setOnLongClickListener(v->{jumpResult(null);return true;});
+        returnLabel.setContentDescription("搜索结果列表，长按输入序号");
+        flex(searchBar,returnLabel);
         searchBar.addView(btn("上一处",v->resultAt(current<0?-1:current-1)));searchBar.addView(btn("下一处",v->resultAt(current+1)));
         searchBar.addView(btn("返回原位",v->endSearch(true)));searchBar.addView(btn("从这里读",v->endSearch(false)));
         for(int i=1;i<5;i++){TextView b=(TextView)searchBar.getChildAt(i);b.setTextSize(12);pad(b,4,1);}
+        progress=btn("",v->stopSearch());
+        progress.setMinHeight(dp(36));progress.setTextSize(13);
+        footer.addView(progress,MATCH,WRAP);
         footer.addView(searchBar,MATCH,WRAP);
         bottomBar=row();pad(bottomBar,4,1);
         TextView prevPage=pageButton("上一页",-1);
         prevPage.setTextSize(13);pad(prevPage,1,2);flex(bottomBar,prevPage);
         indicator=btn("",v->pageJump());indicator.setTextSize(13);pad(indicator,4,2);
-        indicator.setBackground(bg(MINT,13));indicator.setMinHeight(dp(48));
+        indicator.setBackground(bg(accentSurface(),13));indicator.setMinHeight(dp(48));
         bottomBar.addView(indicator,dp(wide?166:120),WRAP);
         TextView nextPage=pageButton("下一页",1);
         nextPage.setTextSize(13);pad(nextPage,1,2);flex(bottomBar,nextPage);
         TextView bookmark=btn("＋书签",v->addMark());bookmark.setTextSize(13);pad(bookmark,4,1);
-        bottomBar.addView(bookmark);footer.addView(bottomBar,MATCH,WRAP);lastPage=-1;status();
+        bottomBar.addView(bookmark);footer.addView(bottomBar,MATCH,WRAP);
+        selectionBar=row();pad(selectionBar,4,1);selectionBar.setBackgroundColor(accentSurface());
+        footer.addView(selectionBar,MATCH,WRAP);lastPage=-1;status();
     }
     Runnable heldStop;
     final Paging keys=new Paging();
@@ -604,6 +734,7 @@ public final class Main extends Activity {
         int next=reader.mode==mode?0:mode;
         reader.interruptGesture();reader.mode=next;bars=true;status();
     }
+    boolean lastSelected;
     int lastPage=-1,lastMode,lastCurrent,lastSize,lastPanel;
     int chapterAt(int page){
         if(selectedChapter>=0&&selectedChapter<chapters.size()&&chapters.get(selectedChapter).page==page)return selectedChapter;
@@ -623,7 +754,7 @@ public final class Main extends Activity {
         }else{
             for(int i=0;i<list.getChildCount();i++){
                 View row=list.getChildAt(i);
-                row.setBackgroundColor(i+list.getFirstVisiblePosition()==index?MINT:Color.TRANSPARENT);
+                row.setBackgroundColor(i+list.getFirstVisiblePosition()==index?accentSurface():Color.TRANSPARENT);
             }
         }
     }
@@ -633,22 +764,28 @@ public final class Main extends Activity {
     void status(){
         if(reader==null||topBar==null)return;
         header.setVisibility(bars?View.VISIBLE:View.INVISIBLE);
-        footer.setVisibility(bars?View.VISIBLE:View.INVISIBLE);
-        searchBar.setVisibility(origin!=null?View.VISIBLE:View.GONE);
+        boolean selected=reader.pendingSelection!=null;
+        footer.setVisibility(bars||selected?View.VISIBLE:View.INVISIBLE);
+        selectionBar.setVisibility(selected?View.VISIBLE:View.GONE);
+        if(!selected&&selectionBar.getChildCount()>0)selectionBar.removeAllViews();
+        bottomBar.setVisibility(selected?View.GONE:View.VISIBLE);
+        progress.setVisibility(searching&&!selected?View.VISIBLE:View.GONE);
+        if(searching)progress.setText("查找中  "+scannedPages+" / "+reader.count+" 页　·　停止");
+        searchBar.setVisibility(!selected&&origin!=null&&!results.isEmpty()?View.VISIBLE:View.GONE);
         side.setVisibility(wide&&panel>=0?View.VISIBLE:View.GONE);fitSide();
-        if(lastPage==reader.pg&&lastMode==reader.mode&&lastCurrent==current&&lastSize==results.size()&&lastPanel==panel)return;
+        if(selected==lastSelected&&lastPage==reader.pg&&lastMode==reader.mode&&lastCurrent==current&&lastSize==results.size()&&lastPanel==panel)return;
         if(wide&&panel==navType&&navList!=null&&(reader.pg!=lastPage||current!=lastCurrent||lastPanel!=panel)){
             ui.removeCallbacks(followPage);ui.postDelayed(followPage,160);
         }
         if(selectedChapter>=0&&chapters.get(selectedChapter).page!=reader.pg)selectedChapter=-1;
-        lastPage=reader.pg;lastMode=reader.mode;lastCurrent=current;lastSize=results.size();lastPanel=panel;
-        titleText.setText(reader.mode==0?title:reader.mode==1?"拖动选字 · 返回取消":"拖动框选 · 返回取消");
+        lastSelected=selected;lastPage=reader.pg;lastMode=reader.mode;lastCurrent=current;lastSize=results.size();lastPanel=panel;
+        titleText.setText(selected?"拖动端点微调":reader.mode==0?title:reader.mode==1?"拖动选字 · 返回取消":"拖动框选 · 返回取消");
         updatePageNumber();
         returnLabel.setText((current<0?"共 "+results.size()+" 项":(current+1)+"/"+results.size())+" ▾");
         for(int i=0;i<6;i++){
             TextView t=(TextView)toolBar.getChildAt(i);
             boolean active=i<4?wide&&panel==i:reader.mode==i-3;
-            t.setTextColor(active?WHITE:TEAL);t.setBackgroundColor(active?TEAL:WHITE);
+            t.setTextColor(active?WHITE:TEAL);t.setBackgroundColor(active?TEAL:surface());
         }
     }
     void toggleBars(){bars=!bars;status();reader.invalidate();reader.detailLater();}
@@ -660,10 +797,13 @@ public final class Main extends Activity {
     }
     PictureDialog picture;
     void viewPicture(int page,List<Figure> items,int index,File file,Runnable remove){
+        viewPicture(page,items,index,file,remove,0);
+    }
+    void viewPicture(int page,List<Figure> items,int index,File file,Runnable remove,long tapTime){
         if(picture!=null||reader==null||reader.closed||isFinishing()||isDestroyed())return;
         reader.halt();
         picture=new PictureDialog(this,page,items,index,file,remove);
-        picture.show();
+        picture.tapTime=tapTime;picture.show();
     }
     void closeDoc(){
         if(picture!=null)picture.dismiss();
@@ -671,12 +811,13 @@ public final class Main extends Activity {
         save();Reader old=reader;old.stop();reader=null;generation++;
         worker.execute(()->{old.doc.destroy();com.artifex.mupdf.fitz.Context.shrinkStore(35);});
         ui.removeCallbacks(followPage);navList=null;navType=-1;selectedChapter=-1;pageText=new TextCache();previousPanel=-2;
+        searching=false;hitsByPage.clear();updateResults=null;
         back.clear();forward.clear();undo.clear();origin=null;results.clear();current=-1;query="";panel=-1;thumbs.evictAll();password="";attach=null;
     }
     void leave(){
         if(busy){toast("正在处理文件，请稍候");return;}
         if(origin!=null){
-            new AlertDialog.Builder(this).setTitle("下次从哪里继续？").setItems(new String[]{"搜索前的原位","现在这一页"},(d,i)->{endSearch(i==0);leave();}).setNegativeButton("取消",null).show();return;
+            alert().setTitle("下次从哪里继续？").setItems(new String[]{"搜索前的原位","现在这一页"},(d,i)->{endSearch(i==0);leave();}).setNegativeButton("取消",null).show();return;
         }
         closeDoc();shelf();
     }
@@ -701,25 +842,23 @@ public final class Main extends Activity {
         jumpDialog=new JumpDialog(this,reader);jumpDialog.show();
     }
     void more(){
-        menu("阅读工具",new String[]{"打开其他 PDF","后退","前进","跳转记录","适合页宽",dark?"切换日间":"切换夜间",skipTables?"选字时跳过表格  ✓":"选字时包含表格  ✓","撤销最近的修改","导出带批注 PDF","导出 Markdown 与配图","本页插图","阅读指南"},i->{
-            switch(i-1){
-                case -1:pick(IMPORT);break;
-                case 0:case 1:navigate(i==1);break;
-                case 2:showPanel(5);break;
-                case 3:reader.zoomAt(1,0,reader.anchor());break;
-                case 4:dark=!dark;prefs.edit().putBoolean("dark",dark).apply();reader.invalidate();break;
-                case 5:skipTables=!skipTables;prefs.edit().putBoolean("skip",skipTables).apply();break;
-                case 6:undo();break;
-                case 7:pick(PDF);break;
-                case 8:pick(MD);break;
-                case 9:
-                    Engine.Frame f=reader.frames.get(reader.pg);
-                    if(f!=null&&f.layer!=null&&!f.layer.figures.isEmpty())viewPicture(reader.pg,f.layer.figures,0,null,null);
-                    else toast("没有识别到独立插图，可用框选查看");
-                    break;
-                case 10:info("阅读指南","点页码可按 PDF 页码或书上页码跳转。单击插图查看，双指缩放，左右滑动切换同页图片。扫描页或组合图可先框选，再点「查看框选图片」。\n\n点中间显隐工具栏。双指缩放，上下滑动连续阅读。拖动右侧滑块快速浏览，停住或松手看清正文。按住上一页或下一页可连翻，移出按钮即停。\n\n长按拖选，靠近上下边缘停住可跨页，移回正文即停。点已有标记可编辑。框选适用于插图和扫描件。\n\n搜索结果可返回原位。导出 PDF 包含标记和文字，配图请用 Markdown 导出。");break;
-            }
+        // Keep each action alongside its label, including the optional reset.
+        LinkedHashMap<String,Runnable> actions=new LinkedHashMap<>();
+        actions.put("打开其他 PDF",()->pick(IMPORT));
+        actions.put("后退",()->navigate(true));
+        actions.put("前进",()->navigate(false));
+        actions.put("适合页宽",()->reader.zoomAt(1,0,reader.anchor()));
+        actions.put(eye?"本书切换到普通模式":"本书切换到护眼模式",()->bookMode(eye?0:1));
+        if(prefs.contains(key+".display"))actions.put("本书恢复跟随书架",()->bookMode(-1));
+        actions.put(skipTables?"选字时跳过表格  ✓":"选字时包含表格  ✓",()->{
+            skipTables=!skipTables;prefs.edit().putBoolean("skip",skipTables).apply();
         });
+        actions.put("撤销最近的修改",this::undo);
+        actions.put("导出带批注 PDF",()->pick(PDF));
+        actions.put("导出 Markdown 与配图",()->pick(MD));
+        actions.put("阅读指南",()->info("阅读指南","点页码可按 PDF 页码或书上页码跳转。单击插图查看，双指缩放，左右滑动切换同页图片。扫描页或组合图可先框选，再点「看图」。\n\n点中间显隐工具栏。双指缩放，上下滑动连续阅读。拖动右侧滑块快速浏览，停住或松手看清正文。按住上一页或下一页可连翻，移出按钮即停。\n\n长按拖选，靠近上下边缘停住可跨页，移回正文即停。松手后可拖动端点调整，也能直接复制、高亮、批注或搜索。点已有标记可编辑。拖选正文默认跳过图注，直接选中图注可复制。框选插图时靠边可在本页内滚动。\n\n点搜索计数看列表，长按输入序号。搜索结果可返回原位。导出 PDF 包含标记和文字，配图请用 Markdown 导出。"));
+        String[] labels=actions.keySet().toArray(new String[0]);
+        menu("阅读工具",labels,i->actions.get(labels[i]).run());
     }
     String summary(JSONObject o){
         String s=o.optString("note").trim();
@@ -737,7 +876,10 @@ public final class Main extends Activity {
         if(wide){
             panel=panel==n&&n!=4?-2:n;if(panel>=0)fillSide();status();
         }else{
-            Dialog dialog=new Dialog(this);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            Dialog dialog=new Dialog(this);
+            if(eye)dialog.getWindow().setBackgroundDrawable(new ColorDrawable(surface()));
+            if(n==0){outlineDialog=dialog;dialog.setOnDismissListener(d->{if(outlineDialog==d)outlineDialog=null;});}
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             dialog.setContentView(makePanel(n,dialog));dialog.show();
             dialog.getWindow().setLayout(MATCH,Math.min(dp(610),(int)(getResources().getDisplayMetrics().heightPixels*.8f)));dialog.getWindow().setGravity(Gravity.BOTTOM);
         }
@@ -751,22 +893,21 @@ public final class Main extends Activity {
     }
     View makePanel(int n,Dialog dialog){
         Runnable hide=()->{if(dialog!=null)dialog.dismiss();else{panel=-2;status();}};
-        LinearLayout container=col(),cap=row();pad(cap,10,0);
-        flex(cap,bold(new String[]{"目录","缩略图","书签","笔记","搜索结果","跳转记录"}[n],16,INK));
+        LinearLayout container=col(),cap=row();container.setBackgroundColor(surface());pad(cap,10,0);
+        flex(cap,bold(new String[]{"目录","缩略图","书签","笔记","搜索结果"}[n],16,INK));
         if(n==2)cap.addView(btn("新增",v->{if(dialog!=null)hide.run();addMark();}));
-        if(n==4)cap.addView(btn("按序号",v->prompt("结果序号","",s->{try{int j=Integer.parseInt(s)-1;if(j<0||j>=results.size())throw new Exception();if(dialog!=null)hide.run();resultAt(j);}catch(Exception e){toast("序号超出范围");}})));
+        if(n==4)cap.addView(btn("按序号",v->jumpResult(dialog)));
         cap.addView(btn("关闭",v->hide.run()));container.addView(cap,MATCH,WRAP);line(container);
         ArrayList<Object> items=new ArrayList<>();
         if(n==0)items.addAll(tree.visible);
         else if(n==1)for(int i=0;i<reader.count;i++)items.add(i);
         else if(n==4)items.addAll(results);
-        else if(n==5)items.addAll(back);
         else{
             for(JSONObject o:reader.notes)if("mark".equals(o.optString("kind"))==(n==2))items.add(o);
             Collections.sort(items,(a,b)->Double.compare(location((JSONObject)a),location((JSONObject)b)));
         }
         if(items.isEmpty()){
-            TextView empty=text(n==0?"本书没有内置目录，可按缩略图浏览。":n==4?"没有匹配结果":"暂无记录",14,MUTED);pad(empty,14,12);container.addView(empty);
+            TextView empty=text(n==0?(reader.outlineReady?"本书没有内置目录，可按缩略图浏览。":"正在读取目录…"):n==4?"没有匹配结果":"暂无记录",14,MUTED);pad(empty,14,12);container.addView(empty);
             if(n==0)container.addView(btn("查看缩略图",v->{if(dialog!=null)hide.run();showPanel(1);}));
             return container;
         }
@@ -828,7 +969,7 @@ public final class Main extends Activity {
                         if(r.closed||!img.isAttachedToWindow())return;try{Bitmap rendered=Engine.thumbnail(r.doc,pg);ui.post(()->{if(r==reader){thumbs.put(pg,rendered);img.setImageBitmap(rendered);}});}catch(Exception|OutOfMemoryError ignored){}
                     });});
                 }else if(n==4){Search.Hit h=(Search.Hit)item;label=(i+1)+"  "+h.snippet;dest=h.page;}
-                else{JSONObject o=(JSONObject)item;dest=location(o);label=n==5?"阅读位置":summary(o);}
+                else{JSONObject o=(JSONObject)item;dest=location(o);label=summary(o);}
                 TextView v=text(label,15,INK);if(n==0)pad(v,0,8);if(n==4){
                     Search.Hit hit=(Search.Hit)item;
                     SpannableString styled=new SpannableString(label);
@@ -839,10 +980,22 @@ public final class Main extends Activity {
                     }
                     v.setText(styled);
                 }else v.setMaxLines(4);v.setEllipsize(TextUtils.TruncateAt.END);flex(line,v);
-                TextView pg=text("  "+(1+(int)dest),13,TEAL);line.addView(pg);if(n==0?i==tree.position(chapterAt(r.pg)):n==4?i==current:(int)dest==r.pg)line.setBackgroundColor(MINT);
+                TextView pg=text("  "+(1+(int)dest),13,TEAL);line.addView(pg);if(n==0?i==tree.position(chapterAt(r.pg)):n==4?i==current:(int)dest==r.pg)line.setBackgroundColor(accentSurface());
                 return line;
             }
         });
+        if(n==4){
+            Runnable update=()->{
+                if(items.size()>results.size())items.clear();
+                items.addAll(results.subList(items.size(),results.size()));
+                ((BaseAdapter)list.getAdapter()).notifyDataSetChanged();
+            };
+            updateResults=update;
+            list.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+                public void onViewAttachedToWindow(View v){}
+                public void onViewDetachedFromWindow(View v){if(updateResults==update)updateResults=null;}
+            });
+        }
         list.setOnItemClickListener((p,v,i,id)->{
             if(r!=reader)return;if(dialog!=null)hide.run();Object o=items.get(i);
             if(n==4){resultAt(i);return;}
@@ -853,7 +1006,7 @@ public final class Main extends Activity {
                 reader.chapter=chapter;reader.focusChapter();
                 if(wide)focusNav(list,n);
             }else if(n==1)jump((Integer)o);
-            else {jump(location((JSONObject)o));if(n==5||n==2)reader.restore((JSONObject)o);}
+            else {jump(location((JSONObject)o));if(n==2)reader.restore((JSONObject)o);}
         });
         list.setOnItemLongClickListener((p,v,i,id)->{if(n!=2&&n!=3)return false;if(dialog!=null)hide.run();edit((JSONObject)items.get(i));return true;});
         if(n==0||n==1||n==4){
@@ -887,20 +1040,44 @@ public final class Main extends Activity {
         }
         pick(PHOTO);
     }
+    void showArea(JSONObject o){
+        JSONObject part=o.optJSONArray("parts").optJSONObject(0);
+        RectF b=Engine.box(part.optJSONArray("boxes").optJSONArray(0));
+        viewPicture(part.optInt("page"),Collections.singletonList(new Figure(b.left,b.top,b.right,b.bottom,0)),0,null,null);
+    }
+    void selectionAction(String label,JSONObject item,Runnable run){
+        TextView action=btn(label,v->{
+            if(reader==null||reader.pendingSelection!=item)return;
+            reader.interruptGesture();status();run.run();
+        });
+        pad(action,1,1);flex(selectionBar,action);
+    }
+    void offerSelection(JSONObject item,boolean area){
+        selectionBar.removeAllViews();
+        String quote=item.optString("quote");
+        if(area)selectionAction("看图",item,()->showArea(item));
+        else if(reader.canCopy)selectionAction("复制",item,()->{
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("摘录",quote));
+            if(Build.VERSION.SDK_INT<33)toast("已复制");
+        });
+        selectionAction(area?"标记":"高亮",item,()->{
+            if(item.toString().length()>250000){toast("记录过长，请缩小选区");return;}
+            modify(item.optString("id"),item,true);
+        });
+        selectionAction("批注",item,()->edit(item));
+        if(!area)selectionAction("搜索",item,()->{query=quote.replace("\n","");searchForm();});
+        selectionAction("取消",item,()->{});
+    }
     void edit(JSONObject source){
         JSONObject o=parse(source.toString());String id=o.optString("id");boolean exists=library.get(key,id)!=null;
         boolean mark=o.optString("kind").equals("mark"),area=o.optString("kind").equals("area");
         LinearLayout h=col();
         final AlertDialog[] editor=new AlertDialog[1];
-        if(area)h.addView(btn("查看框选图片",v->{
-            JSONObject part=o.optJSONArray("parts").optJSONObject(0);
-            RectF b=Engine.box(part.optJSONArray("boxes").optJSONArray(0));
-            viewPicture(part.optInt("page"),Collections.singletonList(new Figure(b.left,b.top,b.right,b.bottom,0)),0,null,null);
-        }));
+        if(area)h.addView(btn("查看框选图片",v->showArea(o)));
         if(!mark&&!area){
             TextView quote=text(o.optString("quote"),15,MUTED);quote.setTextIsSelectable(true);quote.setMaxLines(6);quote.setVerticalScrollBarEnabled(true);h.addView(quote);
             
-            h.addView(btn("复制摘录",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("摘录",o.optString("quote")));toast("已复制");}));
+            if(reader.canCopy)h.addView(btn("复制摘录",v->{getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("摘录",o.optString("quote")));toast("已复制");}));
         }
         EditText t=field(mark?"书签名称":"写下批注…",o.optString("note"));t.setSingleLine(false);t.setMinLines(mark?1:3);t.setGravity(Gravity.TOP);t.setFilters(new InputFilter[]{new InputFilter.LengthFilter(12000)});h.addView(t,MATCH,WRAP);
         CheckBox star=new CheckBox(this);star.setText("收藏");star.setChecked(o.optBoolean("star"));
@@ -993,7 +1170,7 @@ public final class Main extends Activity {
             if(!t.getText().toString().equals(source.optString("note"))||star.isChecked()!=source.optBoolean("star")||
               !o.optString("photos","[]").equals(source.optString("photos","[]"))||
               !o.optString("color").equals(source.optString("color"))||style.isChecked()!=(area?source.optBoolean("filled"):source.optString("kind").equals("line"))){
-                new AlertDialog.Builder(this).setTitle("放弃未保存的修改？").setPositiveButton("继续编辑",(x,i)->dialog.show())
+                alert().setTitle("放弃未保存的修改？").setPositiveButton("继续编辑",(x,i)->dialog.show())
                     .setNegativeButton("放弃",null).setCancelable(false).show();
             }
         });
@@ -1029,46 +1206,115 @@ public final class Main extends Activity {
         });
         if(!results.isEmpty())f.setNeutralButton("已有结果",(d,i)->showPanel(4));
         AlertDialog dialog=f.show();
-        input.setOnEditorActionListener((v,i,event)->{if(i==EditorInfo.IME_ACTION_SEARCH){dialog.getButton(-1).performClick();return true;}return false;});
+        input.requestFocus();input.selectAll();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        input.setOnEditorActionListener((v,i,event)->{if(i==EditorInfo.IME_ACTION_SEARCH||(event!=null&&event.getKeyCode()==KeyEvent.KEYCODE_ENTER)){
+            if(event==null||event.getAction()==KeyEvent.ACTION_DOWN)dialog.getButton(-1).performClick();
+            return true;
+        }return false;});
     }
     void search(){
         final long began=SystemClock.elapsedRealtime();
         final TextCache cache=pageText;
-        int token=++generation;String q=query,pass=password;int sc=scope;File file=library.pdf(key);
-        TextView progress=text("正在读取文字层…",15,MUTED);
-        AlertDialog wait=form("正在查找",progress).setNegativeButton("停止",(d,i)->generation++).setOnCancelListener(d->generation++).show();
+        int token=++generation;
+        String book=key,pass=password;
+        int sc=scope;
+        Set<String> terms=Search.terms(query);
+        if(origin==null){origin=reader.state();previousPanel=panel;}
+        reader.interruptGesture();reader.hit=null;reader.awaitHit=false;
+        results.clear();hitsByPage.clear();current=-1;updateResults=null;
+        if(panel==4)panel=-2;
+        searching=true;scannedPages=0;bars=true;status();reader.invalidate();
         searcher.execute(()->{
-            ArrayList<Search.Hit> found=new ArrayList<>();int missed=0;
+            int total=0,missed=0,extracted=0;
+            long last=began;
+            ArrayList<Search.Hit> batch=new ArrayList<>();
             try{
-                Document doc=Engine.open(file,pass);
-                try{
+                if(token!=generation)return;
+                Document doc=Engine.open(library.pdf(book),pass);
+                try(PageIndex index=new PageIndex(getCacheDir(),book,doc,pass)){
                     int pages=doc.countPages();
                     for(int i=0;i<pages&&token==generation;i++){
-                        if(i%8==0){int j=i;ui.post(()->progress.setText("第 "+(j+1)+" / "+pages+" 页"));}
                         try{
-                            String raw=cache.get(i);
-                            if(raw==null){
-                                Page p=doc.loadPage(i);
-                                try{raw=Engine.searchText(p);}finally{p.destroy();}
-                                cache.put(i,raw);
+                            String[] row=index.get(i);
+                            String raw;
+                            Search.Text text=null;
+                            if(row!=null)raw=row[0];
+                            else{
+                                raw=cache.get(i);
+                                if(raw==null){
+                                    Page p=doc.loadPage(i);
+                                    try{raw=Engine.searchText(p);}finally{p.destroy();}
+                                    extracted++;cache.put(i,raw);
+                                }
+                                text=new Search.Text(raw);
+                                index.put(i,raw,text.key);
                             }
-                            found.addAll(Search.find(raw,q,sc,i));
-                        }catch(RuntimeException e){missed++;}
-                        if(found.size()>=5000)break;
+                            if(Search.candidate(text==null?row[1]:text.key,terms,sc)){
+                                if(text==null)text=new Search.Text(raw);
+                                for(Search.Hit h:Search.find(raw,text,terms,sc,i)){
+                                    batch.add(h);
+                                    if(++total>=5000)break;
+                                }
+                            }
+                        }catch(RuntimeException damaged){missed++;}
+                        long now=SystemClock.elapsedRealtime();
+                        if(total>=5000)break;
+                        if(now-last>=160||(!batch.isEmpty()&&batch.size()==total)){
+                            publish(token,batch,i+1,false,0);
+                            batch=new ArrayList<>();last=now;
+                        }
                     }
+                    if(token==generation)publish(token,batch,pages,true,missed);
                 }finally{doc.destroy();}
-                int failures=missed;
-                ui.post(()->{
-                    if(token!=generation||reader==null)return;
-                    wait.dismiss();
-                    android.util.Log.i("ShelfPerf","Search elapsedMs="+(SystemClock.elapsedRealtime()-began));
-                    if(found.isEmpty()){toast(failures>0?"没有结果，部分页面无法读取":"未找到匹配文字，扫描页需要文字层");return;}
-                    if(found.size()>=5000)toast("结果较多，仅显示前 5000 项");
-                    else if(failures>0)toast("有 "+failures+" 页无法读取");
-                    results=new ArrayList<>(found.subList(0,Math.min(5000,found.size())));current=-1;
-                    if(origin==null){origin=reader.state();previousPanel=panel;}reader.hit=null;reader.awaitHit=false;reader.invalidate();status();showPanel(4);
-                });
-            }catch(Exception|OutOfMemoryError e){ui.post(()->{if(token==generation){wait.dismiss();error(e);}});}
+                if(token==generation)android.util.Log.i("ShelfPerf","Search elapsedMs="+
+                    (SystemClock.elapsedRealtime()-began)+" extractedPages="+extracted);
+            }catch(Exception|OutOfMemoryError e){
+                ui.post(()->{if(token==generation&&reader!=null){stopSearch();error(e);}});
+            }
+        });
+    }
+    void publish(int token,List<Search.Hit> batch,int scanned,boolean done,int missed){
+        ui.post(()->{
+            if(token!=generation||reader==null)return;
+            boolean first=results.isEmpty()&&!batch.isEmpty();
+            for(Search.Hit h:batch)hitsByPage.computeIfAbsent(h.page,p->new ArrayList<>()).add(h);
+            results.addAll(batch);scannedPages=scanned;searching=!done;
+            if(first){
+                if(wide)showPanel(4);
+                resultAt(0);
+            }else if(!batch.isEmpty()&&updateResults!=null)updateResults.run();
+            status();if(!batch.isEmpty())reader.invalidate();
+            if(!done)return;
+            if(results.isEmpty()){
+                toast(missed>0?"没有结果，部分页面无法读取":"未找到匹配文字，扫描页需要文字层");
+                endSearch(true);
+            }else if(results.size()>=5000)toast("结果较多，仅显示前 5000 项");
+            else if(missed>0)toast("有 "+missed+" 页无法读取");
+        });
+    }
+    void stopSearch(){
+        generation++;searching=false;
+        if(results.isEmpty())endSearch(true);
+        else{status();toast("已停止，保留已找到的结果");}
+    }
+    void jumpResult(Dialog list){
+        EditText t=field("输入结果序号",current>=0?String.valueOf(current+1):"");
+        t.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        t.setImeOptions(EditorInfo.IME_ACTION_GO);
+        AlertDialog dialog=form("前往第几处匹配",t).setPositiveButton("前往",null).create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();t.requestFocus();t.selectAll();
+        dialog.getButton(-1).setOnClickListener(v->{
+            int i;
+            try{i=Integer.parseInt(t.getText().toString());}catch(NumberFormatException e){i=0;}
+            if(i<1||i>results.size()){t.setError("请输入 1 至 "+results.size()+" 的序号");return;}
+            dialog.dismiss();if(list!=null)list.dismiss();resultAt(i-1);
+        });
+        t.setOnEditorActionListener((v,action,event)->{
+            if(action!=EditorInfo.IME_ACTION_GO&&(event==null||event.getKeyCode()!=KeyEvent.KEYCODE_ENTER))return false;
+            if(event==null||event.getAction()==KeyEvent.ACTION_DOWN)dialog.getButton(-1).performClick();
+            return true;
         });
     }
     void resultAt(int n){
@@ -1076,7 +1322,7 @@ public final class Main extends Activity {
         current=(n+results.size())%results.size();reader.hit=results.get(current);reader.go(reader.hit.page);reader.focusHit();status();
     }
     void endSearch(boolean restore){
-        if(origin==null)return;JSONObject v=origin;origin=null;reader.hit=null;reader.awaitHit=false;
+        if(origin==null)return;generation++;searching=false;hitsByPage.clear();updateResults=null;JSONObject v=origin;origin=null;reader.hit=null;reader.awaitHit=false;
         if(restore)reader.restore(v);
         else{back.push(v);if(back.size()>80)back.removeLast();forward.clear();}
         results.clear();current=-1;
@@ -1090,6 +1336,7 @@ public final class Main extends Activity {
         if(reader==null){if(busy){toast("正在处理文件，请稍候");return;}super.onBackPressed();return;}
         if(reader.mode!=0||reader.dragging||reader.scrubbing){reader.interruptGesture();status();return;}
         if(!bars){toggleBars();return;}
+        if(searching){stopSearch();return;}
         if(origin!=null){endSearch(true);return;}
         if(wide&&panel>=0){panel=-2;status();return;}
         leave();

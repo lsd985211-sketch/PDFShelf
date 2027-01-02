@@ -29,7 +29,7 @@ final class JumpDialog extends Dialog {
         win.setBackgroundDrawable(new ColorDrawable(0));
         win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                              WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        ScrollView scroll=new ScrollView(h);scroll.setBackground(h.bg(WHITE,22));
+        ScrollView scroll=new ScrollView(h);scroll.setBackground(h.bg(h.surface(),22));
         card=h.col();card.setPadding(h.dp(20),h.dp(18),h.dp(20),h.dp(10));scroll.addView(card);
         setContentView(scroll);setCanceledOnTouchOutside(true);
         setOnDismissListener(d->{task++;if(h.jumpDialog==this)h.jumpDialog=null;});
@@ -53,9 +53,9 @@ final class JumpDialog extends Dialog {
             }
             return false;
         });
-        e.setBackground(h.bg(PAPER,12));
+        e.setBackground(h.bg(h.paper(),12));
         e.setOnFocusChangeListener((v,focused)->{
-            GradientDrawable b=h.bg(focused?0xfff2fbf8:PAPER,12);
+            GradientDrawable b=h.bg(focused?h.surface():h.paper(),12);
             if(focused)b.setStroke(h.dp(2),TEAL);v.setBackground(b);
             if(focused)v.post(()->{if(v.hasFocus())e.selectAll();});
         });

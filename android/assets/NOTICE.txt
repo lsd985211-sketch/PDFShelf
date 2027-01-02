@@ -1,4 +1,4 @@
-PDF 书架 Android • 1.0.0
+PDF 书架 Android • 1.1.0
 Android port and interface, GNU AGPL v3 or later. See LICENSE.txt.
 Based on PDFShelf 2.4.2 (https://github.com/lsd985211-sketch/PDFShelf).
 MuPDF Android Fitz 1.28.5 © Artifex Software, Inc. AGPL v3.

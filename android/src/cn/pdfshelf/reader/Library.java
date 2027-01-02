@@ -70,9 +70,16 @@ final class Library {
         return "未命名书籍";
     }
     static long copy(InputStream in,OutputStream out,long limit)throws IOException{
+        return copy(in,out,limit,null);
+    }
+    static long copy(InputStream in,OutputStream out,long limit,java.util.function.LongConsumer progress)throws IOException{
         if(in==null||out==null)throw new IOException("文件不可用");
-        byte[] b=new byte[65536];long n=0;
-        for(int k;(k=in.read(b))!=-1;){n+=k;if(n>limit)throw new IOException("文件超过上限或空间不足");out.write(b,0,k);}
+        byte[] b=new byte[progress==null?65536:262144];long n=0,reported=0;
+        for(int k;(k=in.read(b))!=-1;){
+            n+=k;if(n>limit)throw new IOException("文件超过上限或空间不足");
+            out.write(b,0,k);
+            if(progress!=null&&n-reported>=4L<<20){reported=n;progress.accept(n);}
+        }
         return n;
     }
     static byte[] bytes(InputStream in,int limit)throws IOException{
@@ -80,14 +87,15 @@ final class Library {
     }
     String sample()throws Exception{
         try(InputStream in=app.getAssets().open("sample.pdf")){
-            return cacheStream(in,false);
+            return cacheStream(in,false,null);
         }
     }
-    String cache(Uri uri,boolean image)throws Exception{
+    String cache(Uri uri,boolean image)throws Exception{return cache(uri,image,null);}
+    String cache(Uri uri,boolean image,java.util.function.LongConsumer progress)throws Exception{
         if(!"content".equals(uri.getScheme()))throw new IOException("请选择本地文件");
-        try(InputStream in=app.getContentResolver().openInputStream(uri)){return cacheStream(in,image);}
+        try(InputStream in=app.getContentResolver().openInputStream(uri)){return cacheStream(in,image,progress);}
     }
-    private String cacheStream(InputStream in,boolean image)throws Exception{
+    private String cacheStream(InputStream in,boolean image,java.util.function.LongConsumer progress)throws Exception{
         if(!image){
             if(in==null)throw new FileNotFoundException("文件不可用");
             BufferedInputStream buffered=new BufferedInputStream(in);
@@ -108,7 +116,7 @@ final class Library {
         try{
             MessageDigest d=MessageDigest.getInstance("SHA-256");
             try(DigestOutputStream out=new DigestOutputStream(new FileOutputStream(f),d)){
-                copy(in,out,Math.min(image?12L<<20:Long.MAX_VALUE,dir.getUsableSpace()-(32L<<20)));
+                copy(in,out,Math.min(image?12L<<20:Long.MAX_VALUE,dir.getUsableSpace()-(32L<<20)),progress);
             }
             String key=hex(d.digest());File target=image?photo(key):pdf(key);
             if(image){

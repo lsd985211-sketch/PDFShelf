@@ -48,7 +48,7 @@ article th{background:#e1efe9;color:#166157}
 article blockquote{padding:2.3cqw 3cqw;margin:3cqw 0;background:#f2f6f1;border-left:.4cqw solid #498e7c;font:2.15cqw/1.8 'Microsoft YaHei'}
 article .num{position:absolute;bottom:3cqw;right:8cqw;font:2.1cqw Georgia;color:#527365}
 mark{color:inherit;background:#ffe39b;border-radius:.35cqw;padding:.2cqw 0}
-.night .page{filter:invert(.88) hue-rotate(170deg)}.night .pagewrap{background:#141c1b}
+.eye .page,.eye .pagewrap,.eye header,.eye footer,.eye .modal{background:#dfefdb}
 .foot{background:var(--paper);border-top:1px solid var(--line);height:59px;gap:4px}
 .foot button{font-size:14px}.strip{font-size:13px;padding:3px 12px;background:var(--mint)}
 input,textarea,select{border:1px solid #d4dfda;outline:none;border-radius:11px;padding:11px 12px;background:white;min-width:0}
@@ -136,7 +136,7 @@ const content=[
 '<p>阅读长章节时，经常会想起前面的一张图。先把当前位置留住，再去查找图中出现过的词。</p><h2>一、全文搜索</h2><p>试着用空格分隔“细胞膜”和“蛋白质”，选择同一句，再切换到同一页，观察结果有何变化。</p><table><tr><th>搜索范围</th><th>结果条件</th></tr><tr><td>任一词</td><td>命中任意一个词</td></tr><tr><td>同一句</td><td>所有词都出现在一句中</td></tr><tr><td>同一页</td><td>所有词都出现在一页中</td></tr></table><p>找到目标后，可以点“返回原位”继续之前的阅读，也可以点“从这里读”把当前页作为新的起点。</p><blockquote>数字练习　搜索 10^3 和 103，观察 10³ 与普通数字的区别。</blockquote>'];
 function page(i){return '<div class="page"><article><div class="folio"><span>微观图谱　 /　细胞与结构</span><span>阅读练习　0'+(i+1)+'</span></div><h1>'+titles[i]+'</h1><div class="lead">CELL ATLAS　 /　0'+(i+1)+'</div>'+content[i]+'<div class="num">—　'+(i+1)+'　—</div></article></div>'}
 
-let phone=innerWidth<720,pg=0,tab=phone?-1:0,reading=true,night=false,full=false,origin=null,hits=[],idx=0,zoom=1;
+let phone=innerWidth<720,pg=0,tab=phone?-1:0,reading=true,eye=false,full=false,origin=null,hits=[],idx=0,zoom=1;
 let notes=[{p:0,q:'磷脂双分子层构成细胞膜的基本骨架',n:'复习时对照图 1。'}],marks=[{p:2,n:'运输方式对照表'}],trail=[],timer;
 function msg(s){$('msg').textContent=s;$('msg').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('msg').style.display='none',2600)}
 function resize(p){phone=p;tab=p?-1:origin?4:0;draw(true)}
@@ -278,7 +278,7 @@ function editor(i){
 function saveNote(i){checkpoint();let a={...(notes[i]||pending),n:$('note').value,color:selectedColor};if(i<0)notes.push(a);else notes[i]=a;closeBox();tab=phone?-1:3;draw(true);msg('笔记已保存在预览中')}
 function removeNote(i){checkpoint();notes.splice(i,1);closeBox();draw(true)}
 function more(){
-modal('阅读工具',btn('后退','prev()','back')+btn(night?'日间':'夜间','night=!night;closeBox();draw(true)')+btn('放大','scalePage(1.3)')+btn('适合页宽','scalePage(1)')+btn('撤销','undo()')+'<p class="small">APK 还提供表格选字设置、PDF 和 Markdown 导出。</p>'+actions(''))}
+modal('阅读工具',btn('后退','prev()','back')+btn(eye?'普通':'护眼','eye=!eye;closeBox();draw(true)')+btn('放大','scalePage(1.3)')+btn('适合页宽','scalePage(1)')+btn('撤销','undo()')+'<p class="small">APK 还提供表格选字设置、PDF 和 Markdown 导出。</p>'+actions(''))}
 function scalePage(z){zoom=z;closeBox();draw(true)}
 function prev(){if(trail.length)pg=trail.pop();closeBox();draw()}
 function askPage(){modal('跳转到页','<input id="dest" type="number" min="1" max="5" value="'+(pg+1)+'">'+actions(btn('跳转','go(Number($(\'dest\').value)-1)','','solid')))}
@@ -294,7 +294,7 @@ let rows=[titles.map((n,p)=>({n,p})),titles.map((n,p)=>({n,p})),marks,notes,hits
 return '<aside><div class="cap"><b>'+['目录','缩略图','书签','笔记','搜索结果'][tab]+'</b>'+btn('','panel('+tab+')','close')+'</div><div class="list">'+(rows.map((a,i)=>'<button class="item '+(tab===4?(idx===i?'active current':''):(a.p===pg?'active':''))+'" onclick="'+(tab===4?'result('+i+')':tab===3?'editor('+i+')':'go('+a.p+')')+'"><span>'+(tab===1?'<div style="width:110px;pointer-events:none;border:1px solid #ddd">'+page(a.p)+'</div>':'')+(tab===4?excerpt(a):esc(a.n||a.q))+(a.q&&a.n?'<em>'+esc(a.q)+'</em>':'')+'</span><small>'+(a.p+1)+'</small></button>').join('')||'<p class="small">暂无记录</p>')+'</div></aside>'}
 function draw(preserve=false){
 let y=preserve&&$('wrap')?$('wrap').scrollTop:0,x=preserve&&$('wrap')?$('wrap').scrollLeft:0;
-$('device').className=(phone?'phone ':'')+(night?'night':'');
+$('device').className=(phone?'phone ':'')+(eye?'eye':'');
 $('padBtn').className=phone?'':'on';$('phoneBtn').className=phone?'on':'';
 $('padBtn').innerHTML=icon('pad')+'平板';$('phoneBtn').innerHTML=icon('phone')+'手机';
 if(!reading){$('app').innerHTML=library();return}

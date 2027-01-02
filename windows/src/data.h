@@ -12,7 +12,7 @@
 #include "img.h"
 
 struct Settings { bool areaImages = true; bool verifyBytes = false; };
-struct Preferences { bool autoPopup = true; bool remember = false; bool eyeCare = false; bool openMaximized = false; };
+struct Preferences { bool autoPopup = true; bool remember = false; bool eyeCare = false; bool customEyeCare = false; bool openMaximized = false; };
 struct Meta { Stamp stamp; std::string key; int count = 0; };
 struct BookIdentity {
     std::string key;
@@ -54,6 +54,7 @@ public:
 };
 Settings read_settings();
 Preferences read_preferences(const std::string &bookKey);
+void write_book_eye(const std::string &bookKey, std::optional<bool> value);
 void write_open_maximized(const std::string &bookKey, bool enabled);
 void write_preference(bool Preferences::*field, bool value);
 

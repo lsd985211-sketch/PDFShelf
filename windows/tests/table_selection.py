@@ -8,7 +8,7 @@ import pymupdf
 
 fixture = tempfile.TemporaryDirectory()
 sample = Path(fixture.name)/'selection.pdf'
-kinds = ['grid','three','unruled','numeric','two columns','list','references','graphic']
+kinds = ['grid','three','unruled','numeric','two columns','list','references','graphic','caption']
 with pymupdf.open() as doc:
     for kind in kinds:
         page = doc.new_page(width=600,height=800)
@@ -16,6 +16,11 @@ with pymupdf.open() as doc:
             page.insert_text((x,y),s,fontsize=size)
         put(45,66,'START reading here, text above the block.',14)
         put(45,225,'END resume reading here, below the block.',14)
+        if kind=='caption':
+            page.insert_text((170,110),'图 2-3 示意图',fontname='china-s',fontsize=10)
+            page.insert_text((170,124),'箭头表示方向',fontname='china-s',fontsize=10)
+            page.insert_text((48,164),'图 2-3 所示是正文',fontname='china-s',fontsize=12)
+            continue
         if kind=='graphic':
             page.draw_rect((45,115,540,194))
             continue
@@ -83,7 +88,11 @@ try:
         a,b=(48,61),(167,220)
         text,boxes=select(a,b,hold=i==0)
         assert 'START' in text and 'END' in text,(kind,text)
-        if i<4 or kind=='graphic':
+        if kind=='caption':
+            assert '示意图' not in text and '箭头' not in text and '所示' in text,(text,boxes)
+            assert select(b,a)==(text,boxes)
+            assert '示意图' in select((170,106),(256,121))[0]
+        elif i<4 or kind=='graphic':
             assert 'WORD' not in text and 'Table' not in text and len(boxes)==2,(kind,text,boxes)
         else:
             assert text.count('WORD')==3,(kind,text)

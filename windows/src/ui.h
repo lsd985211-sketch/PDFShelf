@@ -8,12 +8,20 @@
 #include "util.h"
 #include "img.h"
 
-constexpr COLORREF C_DARK = RGB(32, 39, 48);
-constexpr COLORREF C_FIELD = RGB(19, 24, 30);
-constexpr COLORREF C_FG = RGB(236, 240, 245);
-constexpr COLORREF C_SUB = RGB(173, 189, 203);
-constexpr COLORREF C_MINT = RGB(145, 219, 200);
-constexpr COLORREF C_BORDER = RGB(67, 77, 88);
+// The reader and shelf each own a UI thread. Paint native menus, edit fields
+// and transient dialogs on that thread using the active window's palette.
+inline thread_local bool uiEye = false;
+inline thread_local COLORREF C_DARK=RGB(32,39,48), C_FIELD=RGB(19,24,30), C_FG=RGB(236,240,245),
+    C_SUB=RGB(173,189,203), C_MINT=RGB(145,219,200), C_BORDER=RGB(67,77,88);
+inline void set_paper_theme(bool eye) {
+    uiEye = eye;
+    C_DARK = eye ? RGB(35,63,53) : RGB(32,39,48);
+    C_FIELD = eye ? RGB(22,46,39) : RGB(19,24,30);
+    C_FG = eye ? RGB(228,242,220) : RGB(236,240,245);
+    C_SUB = eye ? RGB(179,205,184) : RGB(173,189,203);
+    C_MINT = eye ? RGB(160,231,178) : RGB(145,219,200);
+    C_BORDER = eye ? RGB(74,105,87) : RGB(67,77,88);
+}
 constexpr COLORREF C_TEAL = RGB(19, 116, 104);
 constexpr COLORREF C_LIGHT = RGB(238, 245, 244);
 constexpr COLORREF C_PAPER = RGB(247, 248, 244);

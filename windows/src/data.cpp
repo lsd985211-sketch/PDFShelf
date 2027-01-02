@@ -1,5 +1,6 @@
 #include <unordered_set>
 #include "data.h"
+#include "reading_rules.h"
 #include "notes.h"
 #include <fstream>
 #include "pdf.h"
@@ -98,7 +99,15 @@ Preferences read_preferences(const std::string &bookKey) {
     try {
         J j = preference_document();
         if (auto a = j.get("auto"); a && a->isBool()) p.autoPopup = a->b;
-        if (auto e = j.get("eyeCare"); e && e->isBool()) p.eyeCare = e->b;
+        auto e = j.get("eyeCare");
+        bool shelfEye = e && e->isBool() && e->b;
+        if (auto books = j.get("eyeCareBooks"); books && !bookKey.empty()) {
+            if (auto v = books->get(bookKey); v && v->isBool()) {
+                p.eyeCare = v->b;
+                p.customEyeCare = true;
+            }
+        }
+        p.eyeCare = ReadingRules::eye(shelfEye, p.customEyeCare, p.eyeCare);
         if (auto r = j.get("remember"); r && r->isBool()) p.remember = r->b;
         if (auto books = j.get("maximizedBooks")) {
             auto v = books->get(bookKey);
@@ -116,6 +125,20 @@ void write_preference(bool Preferences::*field, bool value) {
     else if (field == &Preferences::remember) j["remember"] = value;
     else if (field == &Preferences::eyeCare) j["eyeCare"] = value;
     else throw std::invalid_argument("未知的阅读偏好");
+    atomic_write(prefs_path(), j.dump(-1));
+}
+// Both true and false are explicit choices. Only an absent key follows the shelf.
+void write_book_eye(const std::string &bookKey, std::optional<bool> value) {
+    if (!is_hex_lower(bookKey, 64)) throw std::invalid_argument("无法识别此书");
+    FileLock lock(profile_dir()/L"writer-preferences.lock");
+    J j = preference_document();
+    if (j.has("eyeCareBooks") && !j.at("eyeCareBooks").isObj())
+        throw std::runtime_error("显示偏好格式异常，已保留原文件。");
+    if (value) j["eyeCareBooks"][bookKey] = *value;
+    else if (j.has("eyeCareBooks")) {
+        j["eyeCareBooks"].erase(bookKey);
+        if (!j["eyeCareBooks"].size()) j.erase("eyeCareBooks");
+    }
     atomic_write(prefs_path(), j.dump(-1));
 }
 void write_open_maximized(const std::string &bookKey, bool enabled) {

@@ -110,7 +110,8 @@ try:
     menu(q(h,67,10),510,True)
     green=snapshot()
     assert green.getpixel(white)==(223,239,219),green.getpixel(white)
-    assert json.loads((profile/'preferences-v1.json').read_text())['eyeCare']
+    settings=json.loads((profile/'preferences-v1.json').read_text())
+    assert not settings.get('eyeCare') and list(settings['eyeCareBooks'].values())==[True]
 finally:shutdown()
 start()
 try:
@@ -118,6 +119,8 @@ try:
     q(h,25)
     menu(q(h,68,25),510,True)
     assert snapshot().getpixel(white)==(255,255,255)
+    menu(q(h,68,25),512,True)
+    assert 'eyeCareBooks' not in json.loads((profile/'preferences-v1.json').read_text())
     print('PASS paper RGB, persisted on reopen and reset via search menu')
 finally:shutdown()
 

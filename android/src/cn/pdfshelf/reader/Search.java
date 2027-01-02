@@ -15,12 +15,22 @@ final class Search {
         int[] from,to;
         Text(String raw) {
             StringBuilder out=new StringBuilder();
-            int[] a=new int[raw.length()*3+4], b=new int[a.length];
+            int[] a=new int[raw.length()+4], b=new int[a.length];
             boolean power=false;
             for(int i=0;i<raw.length();) {
                 int c=raw.codePointAt(i), j=i+Character.charCount(c);
+                // ASCII and unified ideographs have no compatibility expansion.
+                if(c<128||(c>=0x4e00&&c<=0x9fff)){
+                    power=false;
+                    if(!Character.isWhitespace(c)){
+                        int n=out.length();
+                        if(n>=a.length){a=Arrays.copyOf(a,n*2);b=Arrays.copyOf(b,n*2);}
+                        a[n]=i;b[n]=j;out.append((char)Character.toLowerCase(c));
+                    }
+                    i=j;continue;
+                }
                 boolean exp="⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻".indexOf(c)>=0;
-                String t=c<128?String.valueOf((char)c):Normalizer.normalize(raw.substring(i,j),Normalizer.Form.NFKC);
+                String t=Normalizer.normalize(raw.substring(i,j),Normalizer.Form.NFKC);
                 if(exp&&!power)t="^"+t;
                 power=exp;
                 for(int k=0;k<t.length();k++){
@@ -43,15 +53,27 @@ final class Search {
         char c=s.charAt(i);
         return "。！？!?；;".indexOf(c)>=0||(c=='.'&&(i+1==s.length()||!Character.isDigit(s.charAt(i+1))));
     }
-    static List<Hit> find(String raw,String query,int scope,int page){
-        List<Hit> result=new ArrayList<>();
+    static Set<String> terms(String query){
         Set<String> terms=new LinkedHashSet<>();
         for(String s:query.trim().split("[\\s　]+")){
             String t=new Text(s).key;if(!t.isEmpty())terms.add(t);
         }
+        return terms;
+    }
+    static boolean candidate(String folded,Set<String> terms,int scope){
+        for(String term:terms){
+            if(folded.contains(term)){if(scope==0)return true;}
+            else if(scope!=0)return false;
+        }
+        return scope!=0&&!terms.isEmpty();
+    }
+    static List<Hit> find(String raw,String query,int scope,int page){
+        return find(raw,new Text(raw),terms(query),scope,page);
+    }
+    static List<Hit> find(String raw,Text x,Set<String> terms,int scope,int page){
+        List<Hit> result=new ArrayList<>();
         if(terms.isEmpty())return result;
         if(terms.size()==1)scope=0;
-        Text x=new Text(raw);
         int left=0,n=x.key.length();
         for(int end=1;end<=n;end++){
             if(end!=n && (scope!=1 || ("。！？!?；;".indexOf(x.key.charAt(end-1))<0 &&
